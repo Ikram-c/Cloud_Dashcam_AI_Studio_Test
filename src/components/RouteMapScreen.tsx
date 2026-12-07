@@ -1,11 +1,5 @@
 import React, { useState } from 'react';
-import {
-  ArrowLeft,
-  MapPin,
-  Radio,
-  Navigation,
-  Compass
-} from 'lucide-react';
+import { ArrowLeft, MapPin, Radio, Navigation, Compass } from 'lucide-react';
 import { CARRIER_NETWORKS } from '../data/mockData';
 
 interface RouteMapScreenProps {
@@ -16,60 +10,61 @@ export const RouteMapScreen: React.FC<RouteMapScreenProps> = ({ onBack }) => {
   const [selectedCarrier, setSelectedCarrier] = useState<string>('vodafone');
   const carrierZones = CARRIER_NETWORKS[selectedCarrier] || {};
 
-  // Sample GPX track points (Leeds / West Yorkshire test route from LON -1.60..-1.48, LAT 53.795..53.815)
+  // Sample GPX track points (West Yorkshire survey route)
   const routePoints = [
-    { lon: -1.600, lat: 53.795, time: '08:30:00' },
+    { lon: -1.6, lat: 53.795, time: '08:30:00' },
     { lon: -1.585, lat: 53.798, time: '08:30:45' },
     { lon: -1.565, lat: 53.805, time: '08:31:30' },
-    { lon: -1.550, lat: 53.810, time: '08:32:15' },
-    { lon: -1.530, lat: 53.815, time: '08:33:00' },
-    { lon: -1.510, lat: 53.812, time: '08:33:45' },
+    { lon: -1.55, lat: 53.81, time: '08:32:15' },
+    { lon: -1.53, lat: 53.815, time: '08:33:00' },
+    { lon: -1.51, lat: 53.812, time: '08:33:45' },
     { lon: -1.485, lat: 53.808, time: '08:34:30' },
   ];
 
-  // SVG coordinate transformation for lon [-1.62, -1.47], lat [53.78, 53.83]
-  const minLon = -1.62, maxLon = -1.47;
-  const minLat = 53.78, maxLat = 53.835;
+  const minLon = -1.62;
+  const maxLon = -1.47;
+  const minLat = 53.78;
+  const maxLat = 53.835;
 
   const mapX = (lon: number) => ((lon - minLon) / (maxLon - minLon)) * 680 + 30;
   const mapY = (lat: number) => (1 - (lat - minLat) / (maxLat - minLat)) * 360 + 30;
 
-  // Path string for SVG
-  const pathD = routePoints.map((pt, i) => `${i === 0 ? 'M' : 'L'} ${mapX(pt.lon)} ${mapY(pt.lat)}`).join(' ');
+  const pathD = routePoints
+    .map((pt, i) => `${i === 0 ? 'M' : 'L'} ${mapX(pt.lon)} ${mapY(pt.lat)}`)
+    .join(' ');
 
   return (
     <div className="max-w-5xl mx-auto space-y-4">
-      {/* Top back */}
       <button
+        type="button"
         onClick={onBack}
-        className="inline-flex items-center gap-1.5 text-xs text-[#8b949e] hover:text-[#58a6ff] transition-colors cursor-pointer"
+        className="min-h-[44px] inline-flex items-center gap-1.5 text-xs font-medium text-[#8b949e] hover:text-[#58a6ff] transition-colors cursor-pointer"
       >
-        <ArrowLeft className="w-3.5 h-3.5" />
-        <span>Back</span>
+        <ArrowLeft className="w-4 h-4" />
+        <span>Back to Dashboard</span>
       </button>
 
-      {/* Main Card */}
-      <div className="rounded-2xl bg-[#161b22] border border-[#30363d] p-6 sm:p-8 shadow-xl">
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#30363d] pb-4 mb-6">
+      <div className="rounded-2xl bg-[#161b22] border border-[#30363d] p-4 sm:p-8 shadow-xl">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#30363d] pb-4 mb-6">
           <div>
             <h2 className="text-xl font-bold text-white flex items-center gap-2">
-              <MapPin className="w-5 h-5 text-[#3fb950]" />
-              <span>Carrier Coverage & GPX Route Telemetry</span>
+              <MapPin className="w-5 h-5 text-[#3fb950] shrink-0" />
+              <span>Carrier Coverage &amp; GPX Route Telemetry</span>
             </h2>
             <p className="text-xs text-[#8b949e] mt-1">
-              Geospatial telemetry correlation via sweep-line rectangle overlap + Liang-Barsky edge clipping.
+              Geospatial telemetry correlation via sweep-line rectangle overlap and Liang–Barsky edge clipping.
             </p>
           </div>
 
-          {/* Carrier Switcher */}
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-[#8b949e]">Select Carrier:</span>
-            <div className="flex items-center bg-[#0d1117] p-1 rounded-xl border border-[#30363d]">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+            <span className="text-xs text-[#8b949e]">Carrier:</span>
+            <div className="grid grid-cols-4 sm:flex items-center bg-[#0d1117] p-1 rounded-xl border border-[#30363d] gap-1">
               {Object.keys(CARRIER_NETWORKS).map((carrier) => (
                 <button
                   key={carrier}
+                  type="button"
                   onClick={() => setSelectedCarrier(carrier)}
-                  className={`px-3 py-1 rounded-lg text-xs font-medium uppercase transition-colors cursor-pointer ${
+                  className={`min-h-[40px] px-3 py-1 rounded-lg text-xs font-medium uppercase transition-colors cursor-pointer ${
                     selectedCarrier === carrier
                       ? 'bg-[#3fb950]/20 text-[#3fb950] font-semibold'
                       : 'text-[#8b949e] hover:text-[#e6edf3]'
@@ -83,23 +78,23 @@ export const RouteMapScreen: React.FC<RouteMapScreenProps> = ({ onBack }) => {
         </div>
 
         {/* Map Canvas / SVG Area */}
-        <div className="relative rounded-xl overflow-hidden bg-[#0d1117] border border-[#30363d] p-4">
-          <div className="flex items-center justify-between text-xs text-[#8b949e] mb-2 font-mono">
-            <span className="flex items-center gap-1">
-              <Compass className="w-3.5 h-3.5 text-[#58a6ff]" />
-              <span>Telemetry Coordinates: West Yorkshire Survey Track</span>
+        <div className="relative rounded-xl overflow-hidden bg-[#0d1117] border border-[#30363d] p-3 sm:p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#8b949e] mb-2.5 font-mono">
+            <span className="flex items-center gap-1.5">
+              <Compass className="w-3.5 h-3.5 text-[#58a6ff] shrink-0" />
+              <span>West Yorkshire Survey Track</span>
             </span>
             <span>Sweep-line O((n+k) log n)</span>
           </div>
 
-          <div className="relative w-full aspect-[16/9] max-h-[460px] bg-[#090d13] rounded-lg overflow-hidden border border-[#30363d]/50">
-            {/* SVG Overlay */}
+          <div className="relative w-full aspect-[4/3] sm:aspect-[16/9] max-h-[460px] bg-[#090d13] rounded-lg overflow-hidden border border-[#30363d]/50">
             <svg
               className="w-full h-full"
               viewBox="0 0 740 420"
               preserveAspectRatio="xMidYMid meet"
+              role="img"
+              aria-label={`Carrier coverage map for ${selectedCarrier.toUpperCase()} along West Yorkshire survey route`}
             >
-              {/* Grid lines */}
               <defs>
                 <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
                   <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1f2937" strokeWidth="0.5" />
@@ -122,17 +117,17 @@ export const RouteMapScreen: React.FC<RouteMapScreenProps> = ({ onBack }) => {
                       y={Math.min(y0, mapY(lat0))}
                       width={w}
                       height={h}
-                      fill={is5G ? 'rgba(163, 113, 247, 0.12)' : 'rgba(63, 185, 80, 0.12)'}
+                      fill={is5G ? 'rgba(163, 113, 247, 0.14)' : 'rgba(63, 185, 80, 0.14)'}
                       stroke={is5G ? '#a371f7' : '#3fb950'}
-                      strokeWidth="1.5"
-                      strokeDasharray="4 3"
+                      strokeWidth="2"
+                      strokeDasharray="5 3"
                       rx="6"
                     />
                     <text
-                      x={Math.min(x0, mapX(lon1)) + 8}
-                      y={Math.min(y0, mapY(lat0)) + 18}
+                      x={Math.min(x0, mapX(lon1)) + 10}
+                      y={Math.min(y0, mapY(lat0)) + 22}
                       fill={is5G ? '#a371f7' : '#3fb950'}
-                      fontSize="11"
+                      fontSize="13"
                       fontFamily="monospace"
                       fontWeight="bold"
                     >
@@ -147,7 +142,7 @@ export const RouteMapScreen: React.FC<RouteMapScreenProps> = ({ onBack }) => {
                 d={pathD}
                 fill="none"
                 stroke="#58a6ff"
-                strokeWidth="3.5"
+                strokeWidth="4"
                 strokeLinecap="round"
                 strokeLinejoin="round"
               />
@@ -158,16 +153,22 @@ export const RouteMapScreen: React.FC<RouteMapScreenProps> = ({ onBack }) => {
                   <circle
                     cx={mapX(pt.lon)}
                     cy={mapY(pt.lat)}
-                    r={i === 0 ? 6 : i === routePoints.length - 1 ? 6 : 4}
-                    fill={i === 0 ? '#3fb950' : i === routePoints.length - 1 ? '#f85149' : '#58a6ff'}
+                    r={i === 0 || i === routePoints.length - 1 ? 6.5 : 4.5}
+                    fill={
+                      i === 0
+                        ? '#3fb950'
+                        : i === routePoints.length - 1
+                        ? '#f85149'
+                        : '#58a6ff'
+                    }
                     stroke="#ffffff"
                     strokeWidth="1.5"
                   />
                   <text
-                    x={mapX(pt.lon) + 6}
-                    y={mapY(pt.lat) - 6}
+                    x={mapX(pt.lon) + 8}
+                    y={mapY(pt.lat) - 8}
                     fill="#e6edf3"
-                    fontSize="9"
+                    fontSize="11"
                     fontFamily="monospace"
                   >
                     {pt.time}
@@ -177,33 +178,82 @@ export const RouteMapScreen: React.FC<RouteMapScreenProps> = ({ onBack }) => {
 
               {/* Liang-Barsky Crossing Clip Annotations */}
               <g>
-                <circle cx={mapX(-1.585)} cy={mapY(53.798)} r="8" fill="none" stroke="#d29922" strokeWidth="2" />
-                <text x={mapX(-1.585) + 12} y={mapY(53.798) + 14} fill="#d29922" fontSize="10" fontFamily="sans-serif">
+                <circle
+                  cx={mapX(-1.585)}
+                  cy={mapY(53.798)}
+                  r="9"
+                  fill="none"
+                  stroke="#d29922"
+                  strokeWidth="2.2"
+                />
+                <text
+                  x={mapX(-1.585) + 14}
+                  y={mapY(53.798) + 18}
+                  fill="#d29922"
+                  fontSize="12"
+                  fontFamily="sans-serif"
+                  fontWeight="600"
+                >
                   Entry Crossing (t=0.8s)
                 </text>
 
-                <circle cx={mapX(-1.530)} cy={mapY(53.815)} r="8" fill="none" stroke="#d29922" strokeWidth="2" />
-                <text x={mapX(-1.530) + 12} y={mapY(53.815) - 4} fill="#d29922" fontSize="10" fontFamily="sans-serif">
+                <circle
+                  cx={mapX(-1.53)}
+                  cy={mapY(53.815)}
+                  r="9"
+                  fill="none"
+                  stroke="#d29922"
+                  strokeWidth="2.2"
+                />
+                <text
+                  x={mapX(-1.53) + 14}
+                  y={mapY(53.815) - 6}
+                  fill="#d29922"
+                  fontSize="12"
+                  fontFamily="sans-serif"
+                  fontWeight="600"
+                >
                   Chunk Cut / Exit (t=5.2s)
                 </text>
               </g>
             </svg>
 
-            {/* Map Legend Floating Box */}
-            <div className="absolute bottom-3 left-3 bg-[#161b22]/90 backdrop-blur border border-[#30363d] rounded-xl p-3 text-xs space-y-1.5 shadow-lg">
-              <div className="font-semibold text-white text-[11px] mb-1">Coverage Telemetry Legend</div>
+            {/* Desktop Floating Legend */}
+            <div className="hidden sm:block absolute bottom-3 left-3 bg-[#161b22]/90 backdrop-blur border border-[#30363d] rounded-xl p-3 text-xs space-y-1.5 shadow-lg">
+              <div className="font-semibold text-white text-[11px] mb-1">
+                Coverage Telemetry Legend
+              </div>
               <div className="flex items-center gap-2 text-[#58a6ff]">
                 <span className="w-3 h-1 bg-[#58a6ff] rounded" />
                 <span>Vehicle GPX Route</span>
               </div>
               <div className="flex items-center gap-2 text-[#3fb950]">
                 <span className="w-3 h-3 rounded border border-[#3fb950] bg-[#3fb950]/20" />
-                <span>Urban 4G Coverage Window</span>
+                <span>Coverage Window (4G / 5G)</span>
               </div>
               <div className="flex items-center gap-2 text-[#d29922]">
                 <span className="w-2.5 h-2.5 rounded-full border border-[#d29922]" />
-                <span>Liang-Barsky Entry/Exit Crossing</span>
+                <span>Liang–Barsky Entry/Exit Crossing</span>
               </div>
+            </div>
+          </div>
+
+          {/* Mobile Stacked Legend (never covers SVG map on narrow screens) */}
+          <div className="sm:hidden mt-3 bg-[#161b22] border border-[#30363d] rounded-xl p-3 text-xs space-y-1.5">
+            <div className="font-semibold text-white text-[11px] mb-1">
+              Coverage Telemetry Legend
+            </div>
+            <div className="flex items-center gap-2 text-[#58a6ff]">
+              <span className="w-3 h-1 bg-[#58a6ff] rounded shrink-0" />
+              <span>Vehicle GPX Route</span>
+            </div>
+            <div className="flex items-center gap-2 text-[#3fb950]">
+              <span className="w-3 h-3 rounded border border-[#3fb950] bg-[#3fb950]/20 shrink-0" />
+              <span>Coverage Window (4G / 5G)</span>
+            </div>
+            <div className="flex items-center gap-2 text-[#d29922]">
+              <span className="w-2.5 h-2.5 rounded-full border border-[#d29922] shrink-0" />
+              <span>Liang–Barsky Entry/Exit Crossing</span>
             </div>
           </div>
         </div>
@@ -216,19 +266,23 @@ export const RouteMapScreen: React.FC<RouteMapScreenProps> = ({ onBack }) => {
               <span>Sweep-Line Candidate Pruning</span>
             </h4>
             <p className="text-xs text-[#8b949e] leading-relaxed">
-              GPX track segments are matched against carrier bounding boxes using a 1D segment tree along the Y-axis.
-              Limits candidate route edges to `O((n+k) log n)` complexity, avoiding expensive brute-force polygon checks.
+              GPX track segments are matched against carrier bounding boxes using a 1D segment tree
+              along the Y-axis. Limits candidate route edges to{' '}
+              <code className="font-mono text-[#e6edf3]">O((n+k) log n)</code> complexity, avoiding
+              expensive brute-force polygon checks.
             </p>
           </div>
 
           <div className="p-4 rounded-xl bg-[#0d1117] border border-[#30363d]">
             <h4 className="text-xs font-semibold text-white mb-1.5 flex items-center gap-1.5">
               <Navigation className="w-4 h-4 text-[#3fb950]" />
-              <span>Liang-Barsky Edge Parametrization</span>
+              <span>Liang–Barsky Edge Parametrization</span>
             </h4>
             <p className="text-xs text-[#8b949e] leading-relaxed">
-              Computes exact coordinate entry and exit times by solving parametric line clipping `P(t) = P0 + t*(P1 - P0)`.
-              Interpolates timestamp seconds accurately so video frame indexes map exactly to upstream coverage windows.
+              Computes exact coordinate entry and exit times by solving parametric line clipping{' '}
+              <code className="font-mono text-[#e6edf3]">P(t) = P0 + t*(P1 - P0)</code>.
+              Interpolates timestamp seconds accurately so video frame indexes align with upstream
+              coverage windows.
             </p>
           </div>
         </div>

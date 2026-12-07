@@ -1,5 +1,8 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { Header } from './components/Header';
+import { MobileBottomNav } from './components/MobileBottomNav';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { PrivacyModal } from './components/PrivacyModal';
 import { WelcomeScreen } from './components/WelcomeScreen';
 import { ConfigureScreen } from './components/ConfigureScreen';
 import { ProcessingScreen } from './components/ProcessingScreen';
@@ -31,34 +34,45 @@ import {
   loadRunHistory,
   appendRunHistory,
   clearRunHistory,
+  clearAllCachedData,
 } from './utils/cache';
+
+function createIdleJob(config: ExtractRequest): JobState {
+  return {
+    state: 'idle',
+    progress: 0,
+    video: null,
+    network: config.network || 'vodafone',
+    zones: { urban_4g: 2, rural_edge: 1 },
+    error: null,
+    summaries: INITIAL_SUMMARIES,
+    logs: [],
+    structuredLogs: [],
+    stepIndex: 0,
+    totalSteps: 11,
+    elapsedSeconds: 0,
+    speedMultiplier: 1,
+    activeConfig: config,
+    utilizationHistory: [{ time: '0.0s', cpu: 24, memory: 28 }],
+  };
+}
 
 export function App() {
   const [config, setConfig] = useState<ExtractRequest>(() => loadCachedConfig());
   const [runHistory, setRunHistory] = useState<CachedRunRecord[]>(() => loadRunHistory());
+  const [privacyOpen, setPrivacyOpen] = useState(false);
 
   const [job, setJob] = useState<JobState>(() => {
     const cached = loadCachedJobState();
     if (cached && (cached.state === 'running' || cached.state === 'paused' || cached.state === 'done')) {
       return cached;
     }
-    return {
-      state: 'idle',
-      progress: 0,
-      video: null,
-      network: 'vodafone',
-      zones: { urban_4g: 2, rural_edge: 1 },
-      error: null,
-      summaries: INITIAL_SUMMARIES,
-      logs: [],
-      structuredLogs: [],
-      stepIndex: 0,
-      totalSteps: 11,
-      elapsedSeconds: 0,
-      speedMultiplier: 1,
-      activeConfig: DEFAULT_EXTRACT_REQUEST,
-      utilizationHistory: [{ time: '0s', cpu: 32, memory: 28 }],
-    };
+    return createIdleJob(loadCachedConfig());
+  });
+
+  const [selectedRunId, setSelectedRunId] = useState<string>(() => {
+    const history = loadRunHistory();
+    return history[0]?.id || '';
   });
 
   const [activeTab, setActiveTab] = useState<string>(() => {
@@ -74,10 +88,26 @@ export function App() {
     return initialPlan.timeline;
   });
 
-  // Hold the current dynamic plan in a ref so ticks and single-steps always reference it
+  // Hold current dynamic plan in a ref so ticks and single-steps always reference it
   const planRef = useRef<DynamicRunPlan>(
     buildDynamicSimulationPlan(job.activeConfig || config)
   );
+
+  // Guard so StrictMode double-invocations or reloads never duplicate completion records
+  const recordedRunIdsRef = useRef<Set<string>>(
+    new Set(
+      [
+        ...(job.state === 'done' && job.runId ? [job.runId] : []),
+        ...runHistory.map((r) => r.id),
+      ]
+    )
+  );
+
+  // Scroll cleanly to top when switching views on mobile/desktop
+  const handleSelectTab = useCallback((tab: string) => {
+    setActiveTab(tab);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, []);
 
   // Persist job state changes to localStorage
   useEffect(() => {
@@ -88,7 +118,42 @@ export function App() {
     }
   }, [job]);
 
-  // Execute one step of the simulation plan
+  // Auto-pause active simulation when mobile app/WebView goes to background
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== 'hidden') return;
+      setJob((prev) => {
+        if (prev.state !== 'running') return prev;
+        const pauseLog = createLogEntry(
+          'SYS',
+          'scheduler',
+          'App moved to background — pipeline paused safely to preserve battery',
+          prev.elapsedSeconds
+        );
+        const hist = prev.utilizationHistory || [];
+        const lastMem = hist[hist.length - 1]?.memory ?? 48;
+        return {
+          ...prev,
+          state: 'paused',
+          logs: [...prev.logs, pauseLog.message],
+          structuredLogs: [...prev.structuredLogs, pauseLog],
+          utilizationHistory: [
+            ...hist,
+            {
+              time: `${prev.elapsedSeconds.toFixed(1)}s (P)`,
+              cpu: 14,
+              memory: lastMem,
+            },
+          ].slice(-16),
+        };
+      });
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }, []);
+
+  // Pure simulation step transition (no external side effects inside React state updater!)
   const advanceOneSimulationStep = useCallback(
     (currentJob: JobState, isManualStep: boolean = false): JobState => {
       const plan = planRef.current;
@@ -109,15 +174,15 @@ export function App() {
         nextElapsed
       );
 
-      const jitterCpu = Math.round((Math.random() - 0.5) * 4);
-      const jitterMem = Math.round((Math.random() - 0.5) * 2);
-      const nextCpu = Math.min(100, Math.max(12, step.cpuTarget + jitterCpu));
-      const nextMem = Math.min(100, Math.max(20, step.memTarget + jitterMem));
+      // Deterministic small telemetry variance so StrictMode pure-updater checks remain consistent
+      const pseudoJitter = ((nextIdx * 7) % 5) - 2;
+      const nextCpu = Math.min(100, Math.max(12, step.cpuTarget + pseudoJitter));
+      const nextMem = Math.min(100, Math.max(20, step.memTarget + Math.round(pseudoJitter / 2)));
 
       const nextUtilization = [
         ...(currentJob.utilizationHistory || []),
         {
-          time: `${ nextElapsed.toFixed(1) }s`,
+          time: `${nextElapsed.toFixed(1)}s`,
           cpu: nextCpu,
           memory: nextMem,
         },
@@ -126,37 +191,6 @@ export function App() {
       const isFinalStep = nextIdx + 1 >= plan.steps.length;
 
       if (isFinalStep) {
-        const finalLogs = [...(currentJob.structuredLogs || []), logEntry];
-        const activeReq = currentJob.activeConfig || config;
-        const totalSampled = plan.summaries.reduce((a, b) => a + b.sampled, 0);
-        const totalKept = plan.summaries.reduce((a, b) => a + b.kept, 0);
-        const bandwidthSavedPct =
-          totalSampled > 0 ? Math.round(((totalSampled - totalKept) / totalSampled) * 100) : 0;
-
-        const record: CachedRunRecord = {
-          id: `run-${Date.now()}`,
-          timestamp: new Date().toLocaleTimeString([], {
-            hour: '2-digit',
-            minute: '2-digit',
-            second: '2-digit',
-          }),
-          config: activeReq,
-          summaries: plan.summaries,
-          zones: plan.zones,
-          network: activeReq.network || 'vodafone',
-          totalSampled,
-          totalKept,
-          bandwidthSavedPct,
-          durationSec: nextElapsed,
-          structuredLogs: finalLogs,
-          timeline: plan.timeline,
-        };
-
-        const updatedHistory = appendRunHistory(record);
-        setRunHistory(updatedHistory);
-        setTimeline(plan.timeline);
-        setTimeout(() => setActiveTab('complete'), 250);
-
         return {
           ...currentJob,
           state: 'done',
@@ -167,7 +201,7 @@ export function App() {
           stepIndex: nextIdx + 1,
           elapsedSeconds: nextElapsed,
           logs: [...(currentJob.logs || []), logEntry.message],
-          structuredLogs: finalLogs,
+          structuredLogs: [...(currentJob.structuredLogs || []), logEntry],
           utilizationHistory: nextUtilization,
         };
       }
@@ -183,8 +217,62 @@ export function App() {
         utilizationHistory: nextUtilization,
       };
     },
-    [config]
+    []
   );
+
+  // Effect-driven completion side effects (StrictMode-safe, cleanable timer)
+  useEffect(() => {
+    if (job.state !== 'done' || !job.runId) return;
+    if (recordedRunIdsRef.current.has(job.runId)) return;
+
+    recordedRunIdsRef.current.add(job.runId);
+    const plan = planRef.current;
+    const activeReq = job.activeConfig || config;
+    const totalSampled = job.summaries.reduce((a, b) => a + b.sampled, 0);
+    const totalKept = job.summaries.reduce((a, b) => a + b.kept, 0);
+    const bandwidthSavedPct =
+      totalSampled > 0 ? Math.round(((totalSampled - totalKept) / totalSampled) * 100) : 0;
+
+    const record: CachedRunRecord = {
+      id: job.runId,
+      timestamp: new Date().toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      }),
+      config: activeReq,
+      summaries: job.summaries,
+      zones: job.zones,
+      network: activeReq.network || job.network || 'vodafone',
+      totalSampled,
+      totalKept,
+      bandwidthSavedPct,
+      durationSec: job.elapsedSeconds,
+      structuredLogs: job.structuredLogs,
+      timeline: plan.timeline,
+    };
+
+    const updatedHistory = appendRunHistory(record);
+    setRunHistory(updatedHistory);
+    setSelectedRunId(record.id);
+    setTimeline(plan.timeline);
+
+    const navTimer = setTimeout(() => {
+      setActiveTab((prev) => (prev === 'processing' ? 'complete' : prev));
+    }, 250);
+
+    return () => clearTimeout(navTimer);
+  }, [
+    job.state,
+    job.runId,
+    job.summaries,
+    job.zones,
+    job.network,
+    job.elapsedSeconds,
+    job.structuredLogs,
+    job.activeConfig,
+    config,
+  ]);
 
   // Main simulation loop for 'running' and idle-CPU decay for 'paused'
   useEffect(() => {
@@ -201,25 +289,23 @@ export function App() {
     }
 
     if (job.state === 'paused') {
-      // When paused: freeze elapsedSeconds & ETA, and decay CPU down to idle (~13%) while holding RAM steady
       const idleTimer = setInterval(() => {
         setJob((prev) => {
           if (prev.state !== 'paused') return prev;
           const hist = prev.utilizationHistory || [];
-          const lastPoint = hist[hist.length - 1] || { time: '0s', cpu: 30, memory: 45 };
-          if (lastPoint.cpu <= 15) return prev; // already settled at idle
+          const lastPoint = hist[hist.length - 1] || { time: '0.0s', cpu: 30, memory: 45 };
+          if (lastPoint.cpu <= 15) return prev;
 
           const decayedCpu = Math.max(13, Math.round(lastPoint.cpu * 0.65));
-          const updatedHistory = [
-            ...hist.slice(0, -1),
-            {
-              ...lastPoint,
-              cpu: decayedCpu,
-            },
-          ];
           return {
             ...prev,
-            utilizationHistory: updatedHistory,
+            utilizationHistory: [
+              ...hist.slice(0, -1),
+              {
+                ...lastPoint,
+                cpu: decayedCpu,
+              },
+            ],
           };
         });
       }, 450);
@@ -228,45 +314,56 @@ export function App() {
     }
   }, [job.state, job.speedMultiplier, advanceOneSimulationStep]);
 
+  // Stable config change callback
+  const handleConfigChange = useCallback((updated: ExtractRequest) => {
+    setConfig(updated);
+    saveCachedConfig(updated);
+  }, []);
+
   // Start a new extraction run with dynamic plan
-  const startExtraction = (req: ExtractRequest) => {
-    saveCachedConfig(req);
-    setConfig(req);
+  const startExtraction = useCallback(
+    (req: ExtractRequest) => {
+      saveCachedConfig(req);
+      setConfig(req);
 
-    const dynamicPlan = buildDynamicSimulationPlan(req);
-    planRef.current = dynamicPlan;
+      const dynamicPlan = buildDynamicSimulationPlan(req);
+      planRef.current = dynamicPlan;
 
-    const network = (req.network || 'vodafone').toLowerCase();
-    const initialLog = createLogEntry(
-      'SYS',
-      'daemon',
-      `Starting extraction pipeline daemon (carrier=${network.toUpperCase()}, sampling=${
-        req.sampling || 'frames_30'
-      })`,
-      0.0
-    );
+      const network = (req.network || 'vodafone').toLowerCase();
+      const runId = `run-${Date.now()}`;
+      const initialLog = createLogEntry(
+        'SYS',
+        'daemon',
+        `Starting extraction pipeline simulation (carrier=${network.toUpperCase()}, sampling=${
+          req.sampling || 'frames_30'
+        })`,
+        0.0
+      );
 
-    const newJob: JobState = {
-      state: 'running',
-      progress: 0.05,
-      video: 'Initializing Pipeline...',
-      network,
-      zones: dynamicPlan.zones,
-      error: null,
-      summaries: dynamicPlan.summaries,
-      logs: [initialLog.message],
-      structuredLogs: [initialLog],
-      stepIndex: 0,
-      totalSteps: dynamicPlan.steps.length,
-      elapsedSeconds: 0,
-      speedMultiplier: job.speedMultiplier || 1,
-      activeConfig: req,
-      utilizationHistory: [{ time: '0.0s', cpu: 34, memory: 28 }],
-    };
+      const newJob: JobState = {
+        runId,
+        state: 'running',
+        progress: 0.05,
+        video: 'Initializing Pipeline...',
+        network,
+        zones: dynamicPlan.zones,
+        error: null,
+        summaries: dynamicPlan.summaries,
+        logs: [initialLog.message],
+        structuredLogs: [initialLog],
+        stepIndex: 0,
+        totalSteps: dynamicPlan.steps.length,
+        elapsedSeconds: 0,
+        speedMultiplier: job.speedMultiplier || 1,
+        activeConfig: req,
+        utilizationHistory: [{ time: '0.0s', cpu: 34, memory: 28 }],
+      };
 
-    setJob(newJob);
-    setActiveTab('processing');
-  };
+      setJob(newJob);
+      handleSelectTab('processing');
+    },
+    [job.speedMultiplier, handleSelectTab]
+  );
 
   // Pause active extraction
   const handlePauseJob = () => {
@@ -345,28 +442,24 @@ export function App() {
   // Cancel / Abort extraction
   const handleCancelJob = () => {
     clearCachedJobState();
-    setJob((prev) => ({
-      ...prev,
-      state: 'idle',
-      progress: 0,
-      video: null,
-      stepIndex: 0,
-      elapsedSeconds: 0,
-    }));
-    setActiveTab('welcome');
+    setJob(createIdleJob(config));
+    handleSelectTab('welcome');
   };
 
-  // Run Demo using current cached config (or default)
-  const handleRunDemo = () => {
+  // Run pipeline simulation using current config
+  const handleRunSimulation = () => {
     startExtraction(config);
   };
 
   // Inspect a cached historical run
   const handleInspectCachedRun = (record: CachedRunRecord) => {
+    recordedRunIdsRef.current.add(record.id);
+    setSelectedRunId(record.id);
     setConfig(record.config);
     setTimeline(record.timeline);
     setJob((prev) => ({
       ...prev,
+      runId: record.id,
       state: 'done',
       progress: 1.0,
       video: null,
@@ -377,31 +470,48 @@ export function App() {
       logs: record.structuredLogs.map((l) => l.message),
       activeConfig: record.config,
     }));
-    setActiveTab('complete');
+    handleSelectTab('complete');
   };
 
   // Clear run history cache
   const handleClearHistory = () => {
     clearRunHistory();
     setRunHistory([]);
+    setSelectedRunId('');
+  };
+
+  // Delete all local data (Privacy & Data Safety control)
+  const handleDeleteAllLocalData = () => {
+    clearAllCachedData();
+    const defaults = { ...DEFAULT_EXTRACT_REQUEST };
+    setConfig(defaults);
+    setRunHistory([]);
+    setSelectedRunId('');
+    recordedRunIdsRef.current.clear();
+    const defaultPlan = buildDynamicSimulationPlan(defaults);
+    planRef.current = defaultPlan;
+    setTimeline(defaultPlan.timeline);
+    setJob(createIdleJob(defaults));
+    handleSelectTab('welcome');
   };
 
   return (
-    <div className="min-h-screen bg-[#0d1117] text-[#e6edf3] flex flex-col font-sans">
+    <div className="min-h-[100dvh] bg-[#0d1117] text-[#e6edf3] flex flex-col font-sans">
       <Header
         currentTab={activeTab}
-        onSelectTab={setActiveTab}
+        onSelectTab={handleSelectTab}
+        onOpenPrivacy={() => setPrivacyOpen(true)}
         jobState={job.state}
         progressPct={Math.round(job.progress * 100)}
       />
 
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 py-6 sm:py-8">
+      <main className="flex-1 max-w-6xl w-full mx-auto px-3.5 sm:px-4 pt-4 sm:pt-8 pb-24 md:pb-8 px-safe">
         {activeTab === 'welcome' && (
           <WelcomeScreen
-            onRunDemo={handleRunDemo}
-            onConfigure={() => setActiveTab('configure')}
-            onReview={() => setActiveTab('review')}
-            onSelectTab={setActiveTab}
+            onRunSimulation={handleRunSimulation}
+            onConfigure={() => handleSelectTab('configure')}
+            onReview={() => handleSelectTab('review')}
+            onSelectTab={handleSelectTab}
             activeJob={job}
             runHistory={runHistory}
             onInspectCachedRun={handleInspectCachedRun}
@@ -412,15 +522,12 @@ export function App() {
         {activeTab === 'configure' && (
           <ConfigureScreen
             initialConfig={config}
-            onConfigChange={(updated) => {
-              setConfig(updated);
-              saveCachedConfig(updated);
-            }}
+            onConfigChange={handleConfigChange}
             onResetConfig={() => {
               const reset = resetCachedConfig();
               setConfig(reset);
             }}
-            onBack={() => setActiveTab('welcome')}
+            onBack={() => handleSelectTab('welcome')}
             onStartExtraction={startExtraction}
             isLoading={job.state === 'running'}
           />
@@ -446,37 +553,67 @@ export function App() {
             activeConfig={job.activeConfig || config}
             structuredLogs={job.structuredLogs}
             runHistory={runHistory}
+            selectedRunId={selectedRunId}
             onSelectCachedRun={handleInspectCachedRun}
-            onReviewFootage={() => setActiveTab('review')}
-            onViewGallery={() => setActiveTab('gallery')}
-            onViewRoute={() => setActiveTab('route')}
-            onStartOver={() => setActiveTab('configure')}
+            onBackToDashboard={() => handleSelectTab('welcome')}
+            onReviewFootage={() => handleSelectTab('review')}
+            onViewGallery={() => handleSelectTab('gallery')}
+            onViewRoute={() => handleSelectTab('route')}
+            onStartOver={() => handleSelectTab('configure')}
           />
         )}
 
         {activeTab === 'review' && (
           <ReviewScreen
-            onBack={() => setActiveTab('welcome')}
+            onBack={() => handleSelectTab('welcome')}
             initialTimeline={timeline}
           />
         )}
 
         {activeTab === 'gallery' && (
-          <GalleryScreen onBack={() => setActiveTab('welcome')} />
+          <GalleryScreen onBack={() => handleSelectTab('welcome')} />
         )}
 
         {activeTab === 'route' && (
-          <RouteMapScreen onBack={() => setActiveTab('welcome')} />
+          <RouteMapScreen onBack={() => handleSelectTab('welcome')} />
         )}
 
         {activeTab === 'cloud' && (
-          <CloudScreen onBack={() => setActiveTab('welcome')} />
+          <CloudScreen onBack={() => handleSelectTab('welcome')} />
         )}
       </main>
 
-      <footer className="border-t border-[#30363d]/80 py-4 text-center text-xs text-[#8b949e]">
-        Cloud Optimised DashCam · AberTech POC · Classical CV · NOAA Solar Geometry · Liang–Barsky Coverage Chunking
+      <footer className="hidden md:block border-t border-[#30363d]/80 py-4 px-4 text-center text-xs text-[#8b949e]">
+        <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-center gap-x-3 gap-y-1">
+          <span>
+            Cloud Optimised DashCam · v1.0.0 · Classical CV · NOAA Solar Geometry · Liang–Barsky Coverage Chunking
+          </span>
+          <span aria-hidden="true">·</span>
+          <button
+            type="button"
+            onClick={() => setPrivacyOpen(true)}
+            className="text-[#58a6ff] hover:underline cursor-pointer"
+          >
+            Privacy &amp; Data Safety
+          </button>
+        </div>
       </footer>
+
+      <MobileBottomNav
+        currentTab={activeTab}
+        onSelectTab={handleSelectTab}
+        onOpenPrivacy={() => setPrivacyOpen(true)}
+        jobState={job.state}
+        progressPct={Math.round(job.progress * 100)}
+      />
+
+      <OfflineIndicator />
+
+      <PrivacyModal
+        isOpen={privacyOpen}
+        onClose={() => setPrivacyOpen(false)}
+        onDeleteAllLocalData={handleDeleteAllLocalData}
+      />
     </div>
   );
 }

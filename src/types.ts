@@ -112,6 +112,7 @@ export interface SimulationStep {
 }
 
 export interface JobState {
+  runId?: string;
   state: 'idle' | 'running' | 'paused' | 'done' | 'failed';
   progress: number;
   video: string | null;

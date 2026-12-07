@@ -9,10 +9,10 @@ import {
 import { CARRIER_NETWORKS } from '../data/mockData';
 
 export const DEFAULT_EXTRACT_REQUEST: ExtractRequest = {
-  videos: 'test_data/videos',
-  output: 'extracted_frames',
+  videos: 'survey_datasets/west_yorkshire',
+  output: 'extracted_bundle_01',
   gpx_source: 'local',
-  gpx_path: 'test_data/track.gpx',
+  gpx_path: 'telemetry/west_yorkshire_track.gpx',
   network: 'vodafone',
   sampling: 'frames_30',
   gates: {

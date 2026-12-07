@@ -26,6 +26,7 @@ import {
   Tooltip,
 } from 'recharts';
 import { JobState, LogLevel, StructuredLogEntry } from '../types';
+import { copyTextSafely, exportFileSafely } from '../utils/exportHelpers';
 
 interface ProcessingScreenProps {
   job: JobState;
@@ -62,10 +63,6 @@ const SUBSYSTEM_DEFINITIONS: {
 
 const ALL_SUBSYSTEM_IDS: CanonicalSubsystem[] = SUBSYSTEM_DEFINITIONS.map((s) => s.id);
 
-/**
- * Normalizes raw subsystem strings (including legacy cached entries like 'quality.blur' or 'scanner')
- * into one of the canonical subsystem buckets.
- */
 function normalizeSubsystem(raw: string): CanonicalSubsystem {
   const s = (raw || '').toLowerCase();
   if (s.includes('daemon') || s.includes('config') || s.includes('pipeline')) return 'daemon';
@@ -94,8 +91,22 @@ export const ProcessingScreen: React.FC<ProcessingScreenProps> = ({
   // Log filtering & export controls
   const [logFilter, setLogFilter] = useState<LogFilterCategory>('ALL');
   const [activeSubsystems, setActiveSubsystems] = useState<CanonicalSubsystem[]>(ALL_SUBSYSTEM_IDS);
+  const [tapToSolo, setTapToSolo] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [copiedLogs, setCopiedLogs] = useState(false);
+  const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
+  const [exportFeedback, setExportFeedback] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!copyFeedback) return;
+    const t = setTimeout(() => setCopyFeedback(null), 1800);
+    return () => clearTimeout(t);
+  }, [copyFeedback]);
+
+  useEffect(() => {
+    if (!exportFeedback) return;
+    const t = setTimeout(() => setExportFeedback(null), 2000);
+    return () => clearTimeout(t);
+  }, [exportFeedback]);
 
   const isPaused = job.state === 'paused';
   const elapsedSeconds = job.elapsedSeconds || 0;
@@ -122,7 +133,6 @@ export const ProcessingScreen: React.FC<ProcessingScreenProps> = ({
     estimatedRemainingSec = Math.max(0, Math.round(blended));
   }
 
-  // Helper to scroll to bottom reliably
   const scrollToBottom = (behavior: ScrollBehavior = 'smooth') => {
     if (endOfLogsRef.current) {
       endOfLogsRef.current.scrollIntoView({ behavior, block: 'end' });
@@ -134,7 +144,6 @@ export const ProcessingScreen: React.FC<ProcessingScreenProps> = ({
     }
   };
 
-  // Auto-scroll whenever logs change
   useEffect(() => {
     if (isAutoScrollActive) {
       scrollToBottom('smooth');
@@ -145,7 +154,6 @@ export const ProcessingScreen: React.FC<ProcessingScreenProps> = ({
     }
   }, [job.structuredLogs?.length, job.logs?.length, isAutoScrollActive]);
 
-  // Detect user manual scrolling to pause/resume auto-scroll
   const handleScroll = () => {
     if (!logContainerRef.current) return;
     const { scrollTop, scrollHeight, clientHeight } = logContainerRef.current;
@@ -184,23 +192,28 @@ export const ProcessingScreen: React.FC<ProcessingScreenProps> = ({
     return `~${m}m ${s}s`;
   };
 
-  // Toggle a subsystem on/off in the multi-select filter
   const toggleSubsystemFilter = (sub: CanonicalSubsystem) => {
     setActiveSubsystems((prev) =>
       prev.includes(sub) ? prev.filter((item) => item !== sub) : [...prev, sub]
     );
   };
 
-  // Solo a single subsystem (or restore all if it was already the only one active)
   const soloSubsystemFilter = (sub: CanonicalSubsystem) => {
     setActiveSubsystems((prev) =>
       prev.length === 1 && prev[0] === sub ? ALL_SUBSYSTEM_IDS : [sub]
     );
   };
 
+  const handleSubsystemTap = (sub: CanonicalSubsystem) => {
+    if (tapToSolo) {
+      soloSubsystemFilter(sub);
+    } else {
+      toggleSubsystemFilter(sub);
+    }
+  };
+
   const structuredLogs: StructuredLogEntry[] = job.structuredLogs || [];
 
-  // Count entries per canonical subsystem
   const subsystemCounts: Record<CanonicalSubsystem, number> = {
     daemon: 0,
     scheduler: 0,
@@ -215,7 +228,6 @@ export const ProcessingScreen: React.FC<ProcessingScreenProps> = ({
     subsystemCounts[norm] = (subsystemCounts[norm] || 0) + 1;
   });
 
-  // Filter structured logs by level, subsystem toggles, and search query
   const filteredLogs = structuredLogs.filter((entry) => {
     const normSub = normalizeSubsystem(entry.subsystem);
     if (!activeSubsystems.includes(normSub)) return false;
@@ -242,7 +254,7 @@ export const ProcessingScreen: React.FC<ProcessingScreenProps> = ({
     return true;
   });
 
-  const handleCopyLogs = () => {
+  const handleCopyLogs = async () => {
     const text = filteredLogs
       .map(
         (l, idx) =>
@@ -251,12 +263,11 @@ export const ProcessingScreen: React.FC<ProcessingScreenProps> = ({
           }] (${normalizeSubsystem(l.subsystem)}) ${l.message}`
       )
       .join('\n');
-    navigator.clipboard.writeText(text);
-    setCopiedLogs(true);
-    setTimeout(() => setCopiedLogs(false), 1800);
+    const ok = await copyTextSafely(text);
+    setCopyFeedback(ok ? 'Copied' : 'Unavailable');
   };
 
-  const handleDownloadLogs = () => {
+  const handleDownloadLogs = async () => {
     const payload = {
       exportedAt: new Date().toISOString(),
       state: job.state,
@@ -266,15 +277,15 @@ export const ProcessingScreen: React.FC<ProcessingScreenProps> = ({
       config: job.activeConfig,
       logs: filteredLogs,
     };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], {
-      type: 'application/json',
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `dashcam-extraction-logs-${Date.now()}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    const outcome = await exportFileSafely(
+      `dashcam-extraction-logs-${Date.now()}.json`,
+      JSON.stringify(payload, null, 2),
+      'application/json'
+    );
+    if (outcome === 'shared') setExportFeedback('Shared');
+    else if (outcome === 'downloaded') setExportFeedback('Saved');
+    else if (outcome === 'copied') setExportFeedback('Copied JSON');
+    else setExportFeedback('Failed');
   };
 
   const percentage = Math.round(job.progress * 100);
@@ -303,13 +314,13 @@ export const ProcessingScreen: React.FC<ProcessingScreenProps> = ({
   };
 
   return (
-    <div className="max-w-4xl mx-auto space-y-6">
-      <div className="rounded-xl bg-[#161b22] border border-[#30363d] p-6 sm:p-8">
+    <div className="max-w-4xl mx-auto space-y-5">
+      <div className="rounded-2xl bg-[#161b22] border border-[#30363d] p-4 sm:p-8">
         {/* Header & Interactive Execution Controls */}
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#30363d] pb-5 mb-6">
-          <div className="flex items-center gap-3.5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-[#30363d] pb-5 mb-6">
+          <div className="flex items-center gap-3.5 min-w-0">
             <div
-              className={`w-10 h-10 rounded-xl flex items-center justify-center border ${
+              className={`w-10 h-10 rounded-xl flex items-center justify-center border shrink-0 ${
                 isPaused
                   ? 'bg-[#d29922]/15 text-[#d29922] border-[#d29922]/30'
                   : 'bg-[#58a6ff]/10 text-[#58a6ff] border-[#58a6ff]/30'
@@ -321,16 +332,16 @@ export const ProcessingScreen: React.FC<ProcessingScreenProps> = ({
                 <Loader2 className="w-5 h-5 animate-spin" />
               )}
             </div>
-            <div>
-              <div className="flex items-center gap-2.5">
-                <h2 className="text-xl font-bold text-white">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <h2 className="text-lg sm:text-xl font-bold text-white">
                   {isPaused ? 'Pipeline Paused' : 'Processing Pipeline'}
                 </h2>
                 <span className="text-xs font-mono tabular-nums text-[#8b949e]">
-                  · Step {completedSteps} of {totalSteps} · {percentage}%
+                  · Step {completedSteps}/{totalSteps} · {percentage}%
                 </span>
               </div>
-              <p className="text-xs text-[#8b949e] mt-0.5 font-mono">
+              <p className="text-xs text-[#8b949e] mt-0.5 font-mono truncate">
                 {job.video
                   ? `${isPaused ? 'Paused on' : 'Active:'} ${job.video}`
                   : 'Initializing pipeline runner & telemetry…'}
@@ -338,19 +349,19 @@ export const ProcessingScreen: React.FC<ProcessingScreenProps> = ({
             </div>
           </div>
 
-          {/* Control Toolbar: Speed, Pause/Resume, Step Forward, Abort */}
+          {/* Touch-Friendly Control Toolbar */}
           <div className="flex flex-wrap items-center gap-2">
             {/* Speed Multiplier Segmented Control */}
-            <div className="flex items-center bg-[#0d1117] p-0.5 rounded-lg border border-[#30363d]">
-              <span className="px-2 text-[11px] text-[#8b949e] flex items-center gap-1">
-                <Gauge className="w-3 h-3 text-[#58a6ff]" />
+            <div className="flex items-center bg-[#0d1117] p-0.5 rounded-xl border border-[#30363d]">
+              <span className="px-2 text-[11px] text-[#8b949e] flex items-center">
+                <Gauge className="w-3.5 h-3.5 text-[#58a6ff]" />
               </span>
               {([0.5, 1, 2] as const).map((spd) => (
                 <button
                   key={spd}
                   type="button"
                   onClick={() => onChangeSpeed(spd)}
-                  className={`px-2 py-1 rounded-md text-xs font-mono tabular-nums transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`min-h-[38px] min-w-[40px] px-2.5 py-1 rounded-lg text-xs font-mono tabular-nums transition-colors cursor-pointer whitespace-nowrap ${
                     job.speedMultiplier === spd
                       ? 'bg-[#21262d] text-[#58a6ff] font-semibold'
                       : 'text-[#8b949e] hover:text-[#e6edf3]'
@@ -366,41 +377,41 @@ export const ProcessingScreen: React.FC<ProcessingScreenProps> = ({
               <button
                 type="button"
                 onClick={onResume}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#3fb950] text-[#04121f] font-semibold text-xs hover:bg-[#4ac25b] transition-colors cursor-pointer whitespace-nowrap"
+                className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#3fb950] text-[#04121f] font-semibold text-xs hover:bg-[#4ac25b] transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Play className="w-3.5 h-3.5 fill-current" />
-                <span>Resume Job</span>
+                <span>Resume</span>
               </button>
             ) : (
               <button
                 type="button"
                 onClick={onPause}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#d29922] text-[#04121f] font-semibold text-xs hover:bg-[#e3a82b] transition-colors cursor-pointer whitespace-nowrap"
+                className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#d29922] text-[#04121f] font-semibold text-xs hover:bg-[#e3a82b] transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Pause className="w-3.5 h-3.5 fill-current" />
-                <span>Pause Job</span>
+                <span>Pause</span>
               </button>
             )}
 
-            {/* Single-Step Button (Enabled when Paused) */}
+            {/* Single-Step Button */}
             <button
               type="button"
               onClick={onStepForward}
               disabled={!isPaused || job.progress >= 1.0}
-              title="Advance exactly one pipeline stage while paused"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#21262d] text-[#e6edf3] hover:bg-[#30363d] border border-[#30363d] text-xs font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
+              title="Advance one pipeline stage while paused"
+              className="min-h-[42px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#21262d] text-[#e6edf3] hover:bg-[#30363d] border border-[#30363d] text-xs font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
             >
               <SkipForward className="w-3.5 h-3.5 text-[#58a6ff]" />
-              <span>Step Forward</span>
+              <span>Step</span>
             </button>
 
             {onCancel && (
               <button
                 type="button"
                 onClick={onCancel}
-                className="text-xs text-[#8b949e] hover:text-[#f85149] transition-colors cursor-pointer px-3 py-1.5 rounded-lg bg-[#21262d] border border-[#30363d] whitespace-nowrap"
+                className="min-h-[42px] text-xs text-[#8b949e] hover:text-[#f85149] transition-colors cursor-pointer px-3 py-2 rounded-xl bg-[#21262d] border border-[#30363d] whitespace-nowrap"
               >
-                Abort Job
+                Abort
               </button>
             )}
           </div>
@@ -413,7 +424,7 @@ export const ProcessingScreen: React.FC<ProcessingScreenProps> = ({
               <Activity className="w-3.5 h-3.5 text-[#58a6ff]" />
               <span>Overall Batch Progress</span>
             </span>
-            <div className="flex items-center gap-3 font-mono tabular-nums">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono tabular-nums">
               <span className="text-[#8b949e]">
                 Elapsed: <span className="text-[#e6edf3]">{formatTime(elapsedSeconds)}</span>
               </span>
@@ -442,9 +453,8 @@ export const ProcessingScreen: React.FC<ProcessingScreenProps> = ({
             />
           </div>
 
-          {/* Velocity & Log Cadence Unboxed Metadata */}
-          <div className="flex flex-wrap items-center justify-between text-[11px] text-[#8b949e] font-mono tabular-nums pt-1">
-            <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#8b949e] font-mono tabular-nums pt-1">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
               <span>
                 Velocity:{' '}
                 <span className="text-[#58a6ff]">
@@ -453,16 +463,14 @@ export const ProcessingScreen: React.FC<ProcessingScreenProps> = ({
               </span>
               <span aria-hidden="true">·</span>
               <span>
-                Pacing: <span className="text-[#d29922]">{avgTimePerStep.toFixed(2)}s / step</span>
+                Pacing: <span className="text-[#d29922]">{avgTimePerStep.toFixed(2)}s/step</span>
               </span>
               <span aria-hidden="true">·</span>
               <span>
                 Speed: <span className="text-[#e6edf3]">{job.speedMultiplier || 1}x</span>
               </span>
             </div>
-            <div className="text-[11px] text-[#8b949e]">
-              State saved in local cache
-            </div>
+            <div className="text-[11px] text-[#8b949e]">Saved on device</div>
           </div>
         </div>
 
@@ -481,7 +489,7 @@ export const ProcessingScreen: React.FC<ProcessingScreenProps> = ({
               {formatEta(estimatedRemainingSec)}
             </div>
             <div className="text-[11px] font-mono tabular-nums text-[#8b949e] mt-0.5">
-              Active time: {formatTime(elapsedSeconds)}
+              Active: {formatTime(elapsedSeconds)}
             </div>
           </div>
 
@@ -524,14 +532,14 @@ export const ProcessingScreen: React.FC<ProcessingScreenProps> = ({
         {/* CPU & Memory Utilization Trend (Recharts Widget) */}
         <div className="p-4 rounded-xl bg-[#0d1117] border border-[#30363d] mb-6">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Cpu className="w-4 h-4 text-[#58a6ff]" />
               <span className="text-xs font-semibold text-white">
                 Resource Utilization Trend (CPU &amp; Memory)
               </span>
               {isPaused && (
                 <span className="text-[11px] font-mono text-[#d29922]">
-                  · Idle Standby (Worker Paused)
+                  · Idle Standby
                 </span>
               )}
             </div>
@@ -548,7 +556,6 @@ export const ProcessingScreen: React.FC<ProcessingScreenProps> = ({
             </div>
           </div>
 
-          {/* Recharts Area Chart */}
           <div className="h-32 w-full">
             <ResponsiveContainer width="100%" height="100%">
               <AreaChart
@@ -615,21 +622,21 @@ export const ProcessingScreen: React.FC<ProcessingScreenProps> = ({
             </ResponsiveContainer>
           </div>
 
-          <div className="flex items-center justify-between text-[11px] text-[#8b949e] font-mono tabular-nums mt-2 pt-2 border-t border-[#30363d]/50">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#8b949e] font-mono tabular-nums mt-2 pt-2 border-t border-[#30363d]/50">
             <span>
               {isPaused
-                ? 'Worker threads suspended — CPU dropped to idle while RAM holds frame buffers'
-                : 'Peak loads correlate with OpenCV decode & Weiss Poisson Fourier reconstruction'}
+                ? 'Worker threads suspended — CPU idle while RAM holds frame buffers'
+                : 'Peak loads correlate with decode & Weiss Poisson Fourier reconstruction'}
             </span>
             <span>600ms telemetry</span>
           </div>
         </div>
 
-        {/* Structured Execution Logs with Level Tabs, Subsystem Toggle Filters, Search & Export */}
+        {/* Structured Execution Logs */}
         <div className="space-y-3 relative">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            {/* Level Filter Tabs */}
-            <div className="flex items-center gap-1 p-1 bg-[#0d1117] border border-[#30363d] rounded-lg">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            {/* Level Filter Tabs (scrollable on narrow phones) */}
+            <div className="flex items-center gap-1 p-1 bg-[#0d1117] border border-[#30363d] rounded-xl overflow-x-auto">
               {(
                 [
                   { id: 'ALL', label: `All (${structuredLogs.length})` },
@@ -639,14 +646,14 @@ export const ProcessingScreen: React.FC<ProcessingScreenProps> = ({
                   },
                   {
                     id: 'REJECT',
-                    label: `Rejected / Warn (${
+                    label: `Reject/Warn (${
                       structuredLogs.filter((l) => l.level === 'REJECT' || l.level === 'WARN')
                         .length
                     })`,
                   },
                   {
                     id: 'SYSTEM',
-                    label: `System & Chunks (${
+                    label: `System (${
                       structuredLogs.filter(
                         (l) => l.level === 'SYS' || l.level === 'CHUNK' || l.level === 'INFO'
                       ).length
@@ -658,7 +665,7 @@ export const ProcessingScreen: React.FC<ProcessingScreenProps> = ({
                   key={tab.id}
                   type="button"
                   onClick={() => setLogFilter(tab.id)}
-                  className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`min-h-[38px] px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     logFilter === tab.id
                       ? 'bg-[#21262d] text-[#e6edf3] shadow-sm'
                       : 'text-[#8b949e] hover:text-[#e6edf3]'
@@ -669,29 +676,30 @@ export const ProcessingScreen: React.FC<ProcessingScreenProps> = ({
               ))}
             </div>
 
-            {/* Search & Export Toolbar */}
-            <div className="flex items-center gap-2">
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-[#8b949e] absolute left-2.5 top-1/2 -translate-y-1/2" />
+            {/* Search & Export Toolbar (16px search font on mobile prevents iOS zoom) */}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative flex-1 sm:flex-none">
+                <Search className="w-3.5 h-3.5 text-[#8b949e] absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
+                  aria-label="Filter execution logs"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Filter logs..."
-                  className="bg-[#0d1117] text-[#e6edf3] border border-[#30363d] rounded-lg pl-8 pr-2.5 py-1 text-xs focus:border-[#58a6ff] focus:outline-none w-36 sm:w-44"
+                  className="w-full sm:w-44 min-h-[42px] bg-[#0d1117] text-[#e6edf3] border border-[#30363d] rounded-xl pl-8 pr-3 py-1.5 text-base sm:text-xs focus:border-[#58a6ff] focus:outline-none"
                 />
               </div>
 
               <button
                 type="button"
                 onClick={handleCopyLogs}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#21262d] hover:bg-[#30363d] border border-[#30363d] text-xs text-[#e6edf3] cursor-pointer whitespace-nowrap"
+                className="min-h-[42px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#21262d] hover:bg-[#30363d] border border-[#30363d] text-xs text-[#e6edf3] cursor-pointer whitespace-nowrap"
                 title="Copy visible logs to clipboard"
               >
-                {copiedLogs ? (
+                {copyFeedback ? (
                   <>
                     <Check className="w-3.5 h-3.5 text-[#3fb950]" />
-                    <span>Copied</span>
+                    <span>{copyFeedback}</span>
                   </>
                 ) : (
                   <>
@@ -704,23 +712,65 @@ export const ProcessingScreen: React.FC<ProcessingScreenProps> = ({
               <button
                 type="button"
                 onClick={handleDownloadLogs}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#21262d] hover:bg-[#30363d] border border-[#30363d] text-xs text-[#e6edf3] cursor-pointer whitespace-nowrap"
-                title="Export logs and run telemetry as JSON"
+                className="min-h-[42px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#21262d] hover:bg-[#30363d] border border-[#30363d] text-xs text-[#e6edf3] cursor-pointer whitespace-nowrap"
+                title="Export logs and telemetry as JSON"
               >
-                <Download className="w-3.5 h-3.5 text-[#58a6ff]" />
-                <span>Export JSON</span>
+                {exportFeedback ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-[#3fb950]" />
+                    <span>{exportFeedback}</span>
+                  </>
+                ) : (
+                  <>
+                    <Download className="w-3.5 h-3.5 text-[#58a6ff]" />
+                    <span>Export JSON</span>
+                  </>
+                )}
               </button>
             </div>
           </div>
 
-          {/* Subsystem Multi-Toggle Filter Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-[#0d1117] border border-[#30363d]">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="inline-flex items-center gap-1 text-xs font-medium text-[#8b949e] mr-1">
+          {/* Subsystem Multi-Toggle Filter Bar (Touch-Friendly Solo Mode Toggle included) */}
+          <div className="space-y-2 p-3 rounded-xl bg-[#0d1117] border border-[#30363d]">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="inline-flex items-center gap-1.5 font-medium text-[#8b949e]">
                 <Filter className="w-3.5 h-3.5 text-[#58a6ff]" />
-                <span>Subsystems:</span>
+                <span>Subsystems</span>
               </span>
 
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTapToSolo((v) => !v)}
+                  className={`min-h-[34px] px-2.5 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer ${
+                    tapToSolo
+                      ? 'bg-[#d29922]/15 text-[#d29922] border-[#d29922]/40'
+                      : 'bg-[#161b22] text-[#8b949e] border-[#30363d] hover:text-[#e6edf3]'
+                  }`}
+                >
+                  {tapToSolo ? 'Tap Mode: Solo' : 'Tap Mode: Multi'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveSubsystems(ALL_SUBSYSTEM_IDS)}
+                  disabled={activeSubsystems.length === ALL_SUBSYSTEM_IDS.length}
+                  className="min-h-[34px] px-2 text-[#58a6ff] hover:underline disabled:opacity-40 disabled:no-underline cursor-pointer whitespace-nowrap"
+                >
+                  All ({ALL_SUBSYSTEM_IDS.length})
+                </button>
+                <span className="text-[#30363d]">·</span>
+                <button
+                  type="button"
+                  onClick={() => setActiveSubsystems([])}
+                  disabled={activeSubsystems.length === 0}
+                  className="min-h-[34px] px-2 text-[#8b949e] hover:text-[#e6edf3] hover:underline disabled:opacity-40 disabled:no-underline cursor-pointer whitespace-nowrap"
+                >
+                  Mute All
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
               {SUBSYSTEM_DEFINITIONS.map((sub) => {
                 const isSelected = activeSubsystems.includes(sub.id);
                 const count = subsystemCounts[sub.id] || 0;
@@ -728,10 +778,11 @@ export const ProcessingScreen: React.FC<ProcessingScreenProps> = ({
                   <button
                     key={sub.id}
                     type="button"
-                    onClick={() => toggleSubsystemFilter(sub.id)}
+                    onClick={() => handleSubsystemTap(sub.id)}
                     onDoubleClick={() => soloSubsystemFilter(sub.id)}
-                    title={`Click to toggle '${sub.label}' logs (double-click to solo)`}
-                    className={`px-2.5 py-1 rounded-md text-xs font-mono tabular-nums transition-colors cursor-pointer whitespace-nowrap border ${
+                    aria-pressed={isSelected}
+                    title={`Tap to ${tapToSolo ? 'solo' : 'toggle'} '${sub.label}' logs`}
+                    className={`min-h-[38px] px-2.5 py-1 rounded-lg text-xs font-mono tabular-nums transition-colors cursor-pointer whitespace-nowrap border ${
                       isSelected
                         ? 'bg-[#58a6ff]/15 text-[#58a6ff] border-[#58a6ff]/40 font-semibold'
                         : 'bg-[#161b22]/60 text-[#8b949e]/60 border-[#30363d]/60 hover:text-[#e6edf3]'
@@ -742,26 +793,6 @@ export const ProcessingScreen: React.FC<ProcessingScreenProps> = ({
                 );
               })}
             </div>
-
-            <div className="flex items-center gap-2 text-xs">
-              <button
-                type="button"
-                onClick={() => setActiveSubsystems(ALL_SUBSYSTEM_IDS)}
-                disabled={activeSubsystems.length === ALL_SUBSYSTEM_IDS.length}
-                className="text-[#58a6ff] hover:underline disabled:opacity-40 disabled:no-underline cursor-pointer whitespace-nowrap"
-              >
-                All ({ALL_SUBSYSTEM_IDS.length})
-              </button>
-              <span className="text-[#30363d]">·</span>
-              <button
-                type="button"
-                onClick={() => setActiveSubsystems([])}
-                disabled={activeSubsystems.length === 0}
-                className="text-[#8b949e] hover:text-[#e6edf3] hover:underline disabled:opacity-40 disabled:no-underline cursor-pointer whitespace-nowrap"
-              >
-                Mute All
-              </button>
-            </div>
           </div>
 
           {/* Log Stream Container */}
@@ -769,7 +800,7 @@ export const ProcessingScreen: React.FC<ProcessingScreenProps> = ({
             <div
               ref={logContainerRef}
               onScroll={handleScroll}
-              className="h-60 bg-[#0d1117] border border-[#30363d] rounded-xl p-3 font-mono tabular-nums text-[11px] text-[#8b949e] overflow-y-auto space-y-1.5 leading-relaxed scroll-smooth"
+              className="h-64 bg-[#0d1117] border border-[#30363d] rounded-xl p-3 font-mono tabular-nums text-[11px] text-[#8b949e] overflow-y-auto space-y-2 sm:space-y-1.5 leading-relaxed scroll-smooth"
             >
               {filteredLogs.length > 0 ? (
                 filteredLogs.map((entry, idx) => {
@@ -777,26 +808,28 @@ export const ProcessingScreen: React.FC<ProcessingScreenProps> = ({
                   return (
                     <div
                       key={entry.id || idx}
-                      className="flex items-start gap-2 hover:bg-[#161b22]/60 px-1.5 py-0.5 rounded transition-colors"
+                      className="flex flex-col sm:flex-row sm:items-start gap-0.5 sm:gap-2 hover:bg-[#161b22]/60 px-1.5 py-1 sm:py-0.5 rounded transition-colors border-b sm:border-b-0 border-[#30363d]/40 pb-1.5 sm:pb-0.5"
                     >
-                      <span className="text-[#484f58] select-none shrink-0">
-                        {String(idx + 1).padStart(3, '0')}
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="text-[#484f58] select-none">
+                          {String(idx + 1).padStart(3, '0')}
+                        </span>
+                        <span className="text-[#8b949e]/70">[{entry.timestamp}]</span>
+                        <span className={`font-semibold sm:w-14 ${getLevelColorClass(entry.level)}`}>
+                          [{entry.level}]
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => soloSubsystemFilter(canonicalSub)}
+                          title={`Tap to solo (${canonicalSub}) subsystem`}
+                          className="text-[#58a6ff]/90 hover:text-[#58a6ff] hover:underline cursor-pointer text-left"
+                        >
+                          ({canonicalSub})
+                        </button>
+                      </div>
+                      <span className={`${getLevelColorClass(entry.level)} break-words`}>
+                        {entry.message}
                       </span>
-                      <span className="text-[#8b949e]/70 shrink-0">[{entry.timestamp}]</span>
-                      <span
-                        className={`font-semibold shrink-0 w-14 ${getLevelColorClass(entry.level)}`}
-                      >
-                        [{entry.level}]
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => soloSubsystemFilter(canonicalSub)}
-                        title={`Click to solo (${canonicalSub}) subsystem`}
-                        className="text-[#58a6ff]/90 hover:text-[#58a6ff] hover:underline shrink-0 cursor-pointer text-left"
-                      >
-                        ({canonicalSub})
-                      </button>
-                      <span className={getLevelColorClass(entry.level)}>{entry.message}</span>
                     </div>
                   );
                 })
@@ -807,23 +840,21 @@ export const ProcessingScreen: React.FC<ProcessingScreenProps> = ({
                     <button
                       type="button"
                       onClick={() => setActiveSubsystems(ALL_SUBSYSTEM_IDS)}
-                      className="text-xs font-sans text-[#58a6ff] hover:underline cursor-pointer"
+                      className="min-h-[40px] px-3 text-xs font-sans text-[#58a6ff] hover:underline cursor-pointer"
                     >
                       Reset Subsystem Filters
                     </button>
                   )}
                 </div>
               )}
-              {/* Invisible sentinel anchor ensuring auto-scroll always hits absolute bottom */}
               <div ref={endOfLogsRef} className="h-0 w-0" />
             </div>
 
-            {/* Resume Auto-scroll floating button if user scrolled up */}
             {hasScrolledUp && (
               <button
                 type="button"
                 onClick={handleResumeAutoScroll}
-                className="absolute bottom-3 right-3 flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#1f6feb] hover:bg-[#388bfd] text-white text-xs font-sans font-medium shadow-lg transition-transform active:scale-95 cursor-pointer z-10"
+                className="absolute bottom-3 right-3 min-h-[40px] flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#1f6feb] hover:bg-[#388bfd] text-white text-xs font-sans font-medium shadow-lg transition-transform active:scale-95 cursor-pointer z-10"
               >
                 <ArrowDown className="w-3.5 h-3.5 animate-bounce" />
                 <span>Jump to newest</span>

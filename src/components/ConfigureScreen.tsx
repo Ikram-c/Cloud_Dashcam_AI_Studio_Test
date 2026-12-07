@@ -13,6 +13,12 @@ interface ConfigureScreenProps {
   isLoading?: boolean;
 }
 
+const DATASET_PRESETS = [
+  { label: 'West Yorkshire Survey', value: 'survey_datasets/west_yorkshire' },
+  { label: 'Morning Commute (08:30)', value: 'survey_datasets/morning_0830' },
+  { label: 'Midday Highway (12:00)', value: 'survey_datasets/midday_1200' },
+];
+
 export const ConfigureScreen: React.FC<ConfigureScreenProps> = ({
   initialConfig,
   onConfigChange,
@@ -21,12 +27,16 @@ export const ConfigureScreen: React.FC<ConfigureScreenProps> = ({
   onStartExtraction,
   isLoading = false,
 }) => {
-  const [videoDir, setVideoDir] = useState(initialConfig.videos || 'test_data/videos');
-  const [outputDir, setOutputDir] = useState(initialConfig.output || 'extracted_frames');
+  const [videoDir, setVideoDir] = useState(
+    initialConfig.videos || 'survey_datasets/west_yorkshire'
+  );
+  const [outputDir, setOutputDir] = useState(initialConfig.output || 'extracted_bundle_01');
   const [gpxSource, setGpxSource] = useState<'config' | 'local' | 'mock' | 'none'>(
     initialConfig.gpx_source || 'local'
   );
-  const [gpxPath, setGpxPath] = useState(initialConfig.gpx_path || 'test_data/track.gpx');
+  const [gpxPath, setGpxPath] = useState(
+    initialConfig.gpx_path || 'telemetry/west_yorkshire_track.gpx'
+  );
   const [network, setNetwork] = useState(initialConfig.network || 'vodafone');
   const [sampling, setSampling] = useState(initialConfig.sampling || 'frames_30');
   const [gates, setGates] = useState<QualityGates>(
@@ -46,40 +56,41 @@ export const ConfigureScreen: React.FC<ConfigureScreenProps> = ({
       gates,
     };
     onConfigChange(updated);
-  }, [videoDir, outputDir, gpxSource, gpxPath, network, sampling, gates]);
+  }, [videoDir, outputDir, gpxSource, gpxPath, network, sampling, gates, onConfigChange]);
 
   const toggleGate = (key: keyof QualityGates) => {
     setGates((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
   const handleResetDefaults = () => {
-    setVideoDir(DEFAULT_EXTRACT_REQUEST.videos!);
-    setOutputDir(DEFAULT_EXTRACT_REQUEST.output!);
-    setGpxSource(DEFAULT_EXTRACT_REQUEST.gpx_source!);
-    setGpxPath(DEFAULT_EXTRACT_REQUEST.gpx_path!);
-    setNetwork(DEFAULT_EXTRACT_REQUEST.network!);
-    setSampling(DEFAULT_EXTRACT_REQUEST.sampling!);
+    setVideoDir(DEFAULT_EXTRACT_REQUEST.videos || 'survey_datasets/west_yorkshire');
+    setOutputDir(DEFAULT_EXTRACT_REQUEST.output || 'extracted_frames');
+    setGpxSource(DEFAULT_EXTRACT_REQUEST.gpx_source || 'local');
+    setGpxPath(DEFAULT_EXTRACT_REQUEST.gpx_path || 'telemetry/west_yorkshire_track.gpx');
+    setNetwork(DEFAULT_EXTRACT_REQUEST.network || 'vodafone');
+    setSampling(DEFAULT_EXTRACT_REQUEST.sampling || 'frames_30');
     setGates(DEFAULT_EXTRACT_REQUEST.gates);
+    setValidationError(null);
     onResetConfig();
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!videoDir.trim()) {
-      setValidationError('Please specify a video directory path.');
+      setValidationError('Please choose a survey dataset or enter a source label.');
       return;
     }
     if (!outputDir.trim()) {
-      setValidationError('Please specify an output directory path.');
+      setValidationError('Please enter an export bundle label.');
       return;
     }
     setValidationError(null);
 
     const request: ExtractRequest = {
-      videos: videoDir,
-      output: outputDir,
+      videos: videoDir.trim(),
+      output: outputDir.trim(),
       gpx_source: gpxSource,
-      gpx_path: gpxSource === 'local' ? gpxPath : undefined,
+      gpx_path: gpxSource === 'local' ? gpxPath.trim() : undefined,
       network,
       sampling,
       gates,
@@ -113,24 +124,24 @@ export const ConfigureScreen: React.FC<ConfigureScreenProps> = ({
       <button
         type="button"
         onClick={onBack}
-        className="inline-flex items-center gap-1.5 text-xs text-[#8b949e] hover:text-[#58a6ff] transition-colors cursor-pointer"
+        className="min-h-[44px] inline-flex items-center gap-1.5 text-xs font-medium text-[#8b949e] hover:text-[#58a6ff] transition-colors cursor-pointer"
       >
-        <ArrowLeft className="w-3.5 h-3.5" />
+        <ArrowLeft className="w-4 h-4" />
         <span>Back to Dashboard</span>
       </button>
 
-      <div className="rounded-xl bg-[#161b22] border border-[#30363d] p-6 sm:p-8">
+      <div className="rounded-2xl bg-[#161b22] border border-[#30363d] p-5 sm:p-8">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#30363d] pb-4 mb-6">
           <div>
             <h2 className="text-xl font-bold text-white">Pipeline Configuration</h2>
             <p className="text-xs text-[#8b949e] mt-1">
-              Settings auto-save to browser storage and dynamically drive extraction simulation outcomes.
+              Settings auto-save on this device and dynamically control the local extraction simulation.
             </p>
           </div>
           <button
             type="button"
             onClick={handleResetDefaults}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#21262d] hover:bg-[#30363d] border border-[#30363d] text-xs text-[#8b949e] hover:text-[#e6edf3] transition-colors cursor-pointer whitespace-nowrap"
+            className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#21262d] hover:bg-[#30363d] border border-[#30363d] text-xs text-[#8b949e] hover:text-[#e6edf3] transition-colors cursor-pointer whitespace-nowrap"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             <span>Reset Defaults</span>
@@ -138,37 +149,69 @@ export const ConfigureScreen: React.FC<ConfigureScreenProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-6">
-          {/* Paths Section */}
+          {/* Quick Mobile-Friendly Dataset Presets */}
+          <div className="space-y-2">
+            <div className="text-xs font-medium text-[#8b949e]">Quick Survey Dataset Presets</div>
+            <div className="flex flex-wrap gap-2">
+              {DATASET_PRESETS.map((preset) => {
+                const isSelected = videoDir === preset.value;
+                return (
+                  <button
+                    key={preset.value}
+                    type="button"
+                    onClick={() => setVideoDir(preset.value)}
+                    className={`min-h-[40px] px-3 py-1.5 rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-[#58a6ff]/15 text-[#58a6ff] border-[#58a6ff]/50'
+                        : 'bg-[#0d1117] text-[#8b949e] border-[#30363d] hover:text-[#e6edf3]'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Dataset Source & Bundle Label (16px font on mobile prevents iOS Safari auto-zoom) */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-medium text-[#8b949e] mb-1.5">
-                Video Directory (Server / Mount Path)
+              <label
+                htmlFor="dataset-source-input"
+                className="block text-xs font-medium text-[#8b949e] mb-1.5"
+              >
+                Survey Footage Source
               </label>
               <input
+                id="dataset-source-input"
                 type="text"
                 value={videoDir}
                 onChange={(e) => setVideoDir(e.target.value)}
-                placeholder="e.g. /data/survey_2024_03"
-                className="w-full bg-[#0d1117] text-[#e6edf3] border border-[#30363d] rounded-lg px-3 py-2 text-xs font-mono focus:border-[#58a6ff] focus:outline-none focus:ring-1 focus:ring-[#58a6ff]"
+                placeholder="survey_datasets/west_yorkshire"
+                className="w-full min-h-[44px] bg-[#0d1117] text-[#e6edf3] border border-[#30363d] rounded-xl px-3 py-2 text-base sm:text-xs font-mono focus:border-[#58a6ff] focus:outline-none focus:ring-1 focus:ring-[#58a6ff]"
               />
               <span className="text-[11px] text-[#8b949e]/80 mt-1 block">
-                Supports .mp4 · .mov · .avi · .mkv
+                Supports .mp4 · .mov · .avi · .mkv (on-device simulation)
               </span>
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-[#8b949e] mb-1.5">
-                Output Directory
+              <label
+                htmlFor="export-bundle-input"
+                className="block text-xs font-medium text-[#8b949e] mb-1.5"
+              >
+                Export Bundle Label
               </label>
               <input
+                id="export-bundle-input"
                 type="text"
                 value={outputDir}
                 onChange={(e) => setOutputDir(e.target.value)}
-                placeholder="e.g. /data/extracted"
-                className="w-full bg-[#0d1117] text-[#e6edf3] border border-[#30363d] rounded-lg px-3 py-2 text-xs font-mono focus:border-[#58a6ff] focus:outline-none focus:ring-1 focus:ring-[#58a6ff]"
+                placeholder="extracted_bundle_01"
+                className="w-full min-h-[44px] bg-[#0d1117] text-[#e6edf3] border border-[#30363d] rounded-xl px-3 py-2 text-base sm:text-xs font-mono focus:border-[#58a6ff] focus:outline-none focus:ring-1 focus:ring-[#58a6ff]"
               />
               <span className="text-[11px] text-[#8b949e]/80 mt-1 block">
-                Manifests, kept slices, and frames saved here
+                Tag applied to exported CSV manifests and JSON logs
               </span>
             </div>
           </div>
@@ -176,29 +219,39 @@ export const ConfigureScreen: React.FC<ConfigureScreenProps> = ({
           {/* Telemetry & Carrier Section */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 border-t border-[#30363d]/60 pt-4">
             <div>
-              <label className="block text-xs font-medium text-[#8b949e] mb-1.5">
+              <label
+                htmlFor="gpx-source-select"
+                className="block text-xs font-medium text-[#8b949e] mb-1.5"
+              >
                 GPX Telemetry Source
               </label>
               <select
+                id="gpx-source-select"
                 value={gpxSource}
-                onChange={(e) => setGpxSource(e.target.value as any)}
-                className="w-full bg-[#0d1117] text-[#e6edf3] border border-[#30363d] rounded-lg px-3 py-2 text-xs focus:border-[#58a6ff] focus:outline-none"
+                onChange={(e) =>
+                  setGpxSource(e.target.value as 'config' | 'local' | 'mock' | 'none')
+                }
+                className="w-full min-h-[44px] bg-[#0d1117] text-[#e6edf3] border border-[#30363d] rounded-xl px-3 py-2 text-base sm:text-xs focus:border-[#58a6ff] focus:outline-none"
               >
-                <option value="config">As configured in config.yaml</option>
-                <option value="local">Local GPX track file</option>
-                <option value="mock">Mock GCS (synthetic track)</option>
+                <option value="config">Default Survey Profile</option>
+                <option value="local">Bundled GPX Track</option>
+                <option value="mock">Synthetic Route Track</option>
                 <option value="none">None (fixed-location fallback)</option>
               </select>
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-[#8b949e] mb-1.5">
+              <label
+                htmlFor="carrier-select"
+                className="block text-xs font-medium text-[#8b949e] mb-1.5"
+              >
                 Mobile Network (Coverage)
               </label>
               <select
+                id="carrier-select"
                 value={network}
                 onChange={(e) => setNetwork(e.target.value)}
-                className="w-full bg-[#0d1117] text-[#e6edf3] border border-[#30363d] rounded-lg px-3 py-2 text-xs capitalize focus:border-[#58a6ff] focus:outline-none"
+                className="w-full min-h-[44px] bg-[#0d1117] text-[#e6edf3] border border-[#30363d] rounded-xl px-3 py-2 text-base sm:text-xs capitalize focus:border-[#58a6ff] focus:outline-none"
               >
                 {Object.keys(CARRIER_NETWORKS).map((car) => (
                   <option key={car} value={car}>
@@ -209,13 +262,17 @@ export const ConfigureScreen: React.FC<ConfigureScreenProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-[#8b949e] mb-1.5">
+              <label
+                htmlFor="sampling-select"
+                className="block text-xs font-medium text-[#8b949e] mb-1.5"
+              >
                 Sampling Rate
               </label>
               <select
+                id="sampling-select"
                 value={sampling}
                 onChange={(e) => setSampling(e.target.value)}
-                className="w-full bg-[#0d1117] text-[#e6edf3] border border-[#30363d] rounded-lg px-3 py-2 text-xs focus:border-[#58a6ff] focus:outline-none"
+                className="w-full min-h-[44px] bg-[#0d1117] text-[#e6edf3] border border-[#30363d] rounded-xl px-3 py-2 text-base sm:text-xs focus:border-[#58a6ff] focus:outline-none"
               >
                 <option value="frames_30">Every 30 frames (~1.0s at 30fps)</option>
                 <option value="frames_10">Every 10 frames (~0.33s)</option>
@@ -227,16 +284,20 @@ export const ConfigureScreen: React.FC<ConfigureScreenProps> = ({
 
           {/* Conditional Local GPX Path */}
           {gpxSource === 'local' && (
-            <div className="bg-[#0d1117] p-3 rounded-xl border border-[#30363d]/80">
-              <label className="block text-xs font-medium text-[#8b949e] mb-1">
-                Local GPX File Path
+            <div className="bg-[#0d1117] p-3.5 rounded-xl border border-[#30363d]/80">
+              <label
+                htmlFor="gpx-path-input"
+                className="block text-xs font-medium text-[#8b949e] mb-1.5"
+              >
+                GPX Track Identifier
               </label>
               <input
+                id="gpx-path-input"
                 type="text"
                 value={gpxPath}
                 onChange={(e) => setGpxPath(e.target.value)}
-                placeholder="/data/tracks/day1.gpx"
-                className="w-full bg-[#161b22] text-[#e6edf3] border border-[#30363d] rounded-lg px-3 py-1.5 text-xs font-mono focus:border-[#58a6ff] focus:outline-none"
+                placeholder="telemetry/west_yorkshire_track.gpx"
+                className="w-full min-h-[44px] bg-[#161b22] text-[#e6edf3] border border-[#30363d] rounded-xl px-3 py-2 text-base sm:text-xs font-mono focus:border-[#58a6ff] focus:outline-none"
               />
             </div>
           )}
@@ -244,7 +305,7 @@ export const ConfigureScreen: React.FC<ConfigureScreenProps> = ({
           {/* Carrier Active Zones Metadata */}
           <div className="bg-[#0d1117] p-3.5 rounded-xl border border-[#30363d] flex items-center justify-between flex-wrap gap-2 text-xs">
             <div className="flex items-center gap-2 text-[#8b949e]">
-              <Info className="w-4 h-4 text-[#58a6ff]" />
+              <Info className="w-4 h-4 text-[#58a6ff] shrink-0" />
               <span>Active {network.toUpperCase()} Coverage Bounding Boxes:</span>
             </div>
             <div className="flex flex-wrap items-center gap-2 font-mono tabular-nums text-[#3fb950]">
@@ -261,7 +322,7 @@ export const ConfigureScreen: React.FC<ConfigureScreenProps> = ({
 
           {/* Quality Gates Section */}
           <div className="border-t border-[#30363d]/60 pt-4">
-            <div className="flex items-center justify-between mb-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
               <div>
                 <h3 className="text-sm font-semibold text-[#e6edf3]">
                   Estimation &amp; Quality Gates
@@ -270,7 +331,7 @@ export const ConfigureScreen: React.FC<ConfigureScreenProps> = ({
                   Toggle gates on or off to observe live differences in frame retention and bandwidth savings.
                 </p>
               </div>
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() =>
@@ -283,7 +344,7 @@ export const ConfigureScreen: React.FC<ConfigureScreenProps> = ({
                       coverage: true,
                     })
                   }
-                  className="text-xs text-[#58a6ff] hover:underline cursor-pointer"
+                  className="min-h-[40px] px-2.5 rounded-lg text-xs text-[#58a6ff] hover:bg-[#58a6ff]/10 cursor-pointer"
                 >
                   Enable All
                 </button>
@@ -300,14 +361,14 @@ export const ConfigureScreen: React.FC<ConfigureScreenProps> = ({
                       coverage: false,
                     })
                   }
-                  className="text-xs text-[#8b949e] hover:text-[#e6edf3] hover:underline cursor-pointer"
+                  className="min-h-[40px] px-2.5 rounded-lg text-xs text-[#8b949e] hover:text-[#e6edf3] hover:bg-[#30363d]/40 cursor-pointer"
                 >
                   Disable All
                 </button>
               </div>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
               {[
                 {
                   id: 'blur',
@@ -345,20 +406,26 @@ export const ConfigureScreen: React.FC<ConfigureScreenProps> = ({
                   <button
                     type="button"
                     key={id}
+                    role="switch"
+                    aria-checked={isChecked}
                     onClick={() => toggleGate(id as keyof QualityGates)}
-                    className={`flex items-start gap-2.5 p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                    className={`min-h-[60px] flex items-start gap-3 p-3.5 rounded-xl border text-left transition-all cursor-pointer active:scale-[0.99] ${
                       isChecked
                         ? 'bg-[#1f242c] border-[#58a6ff]/50'
-                        : 'bg-[#0d1117] border-[#30363d] opacity-60'
+                        : 'bg-[#0d1117] border-[#30363d] opacity-65'
                     }`}
                   >
-                    <input
-                      type="checkbox"
-                      checked={isChecked}
-                      onChange={() => {}}
-                      className="mt-0.5 rounded border-[#30363d] text-[#58a6ff] focus:ring-0 cursor-pointer"
-                    />
-                    <div>
+                    <span
+                      aria-hidden="true"
+                      className={`mt-0.5 w-4 h-4 rounded flex items-center justify-center border shrink-0 text-[10px] font-bold ${
+                        isChecked
+                          ? 'bg-[#58a6ff] border-[#58a6ff] text-[#04121f]'
+                          : 'bg-[#161b22] border-[#484f58] text-transparent'
+                      }`}
+                    >
+                      ✓
+                    </span>
+                    <div className="min-w-0">
                       <div className="text-xs font-semibold text-[#e6edf3]">{label}</div>
                       <div className="text-[11px] text-[#8b949e] mt-0.5">{desc}</div>
                     </div>
@@ -378,7 +445,7 @@ export const ConfigureScreen: React.FC<ConfigureScreenProps> = ({
                 Calculated dynamically from your selected sampling interval and active quality gates
               </div>
             </div>
-            <div className="flex items-center gap-3 font-mono tabular-nums text-xs">
+            <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums text-xs">
               <span className="text-[#8b949e]">
                 Sampled: <strong className="text-[#e6edf3]">{previewTotalSampled}</strong>
               </span>
@@ -394,18 +461,18 @@ export const ConfigureScreen: React.FC<ConfigureScreenProps> = ({
           </div>
 
           {validationError && (
-            <div className="flex items-center gap-2 p-3 rounded-lg bg-[#f85149]/10 border border-[#f85149]/30 text-[#f85149] text-xs">
+            <div className="flex items-center gap-2 p-3 rounded-xl bg-[#f85149]/10 border border-[#f85149]/30 text-[#f85149] text-xs">
               <AlertTriangle className="w-4 h-4 shrink-0" />
               <span>{validationError}</span>
             </div>
           )}
 
           {/* Form Actions */}
-          <div className="flex items-center justify-end gap-3 pt-4 border-t border-[#30363d]">
+          <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5 pt-4 border-t border-[#30363d]">
             <button
               type="button"
               onClick={onBack}
-              className="px-4 py-2 rounded-lg text-xs font-medium text-[#8b949e] hover:text-[#e6edf3] transition-colors cursor-pointer"
+              className="min-h-[46px] px-4 py-2 rounded-xl text-xs font-medium text-[#8b949e] hover:text-[#e6edf3] bg-[#21262d]/60 sm:bg-transparent border border-[#30363d] sm:border-transparent transition-colors cursor-pointer"
             >
               Cancel
             </button>
@@ -413,7 +480,7 @@ export const ConfigureScreen: React.FC<ConfigureScreenProps> = ({
             <button
               type="submit"
               disabled={isLoading}
-              className="inline-flex items-center gap-2 px-5 py-2 rounded-lg bg-[#58a6ff] text-[#04121f] font-semibold text-xs sm:text-sm hover:bg-[#79b8ff] transition-all cursor-pointer active:scale-95 disabled:opacity-50"
+              className="min-h-[46px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#58a6ff] text-[#04121f] font-semibold text-sm hover:bg-[#79b8ff] transition-all cursor-pointer active:scale-[0.98] disabled:opacity-50"
             >
               <Play className="w-4 h-4 fill-current" />
               <span>{isLoading ? 'Starting Pipeline...' : 'Start Extraction'}</span>

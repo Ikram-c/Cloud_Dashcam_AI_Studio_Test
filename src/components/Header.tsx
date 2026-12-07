@@ -10,13 +10,15 @@ import {
   Server,
   PauseCircle,
   ShieldCheck,
+  Code2,
 } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
+import { LegalTabId } from '../types';
 
 interface HeaderProps {
   currentTab: string;
   onSelectTab: (tab: string) => void;
-  onOpenPrivacy: () => void;
+  onOpenLegal: (tab?: LegalTabId) => void;
   jobState: 'idle' | 'running' | 'paused' | 'done' | 'failed';
   progressPct?: number;
 }
@@ -33,7 +35,7 @@ const DESKTOP_NAV_ITEMS = [
 export const Header: React.FC<HeaderProps> = ({
   currentTab,
   onSelectTab,
-  onOpenPrivacy,
+  onOpenLegal,
   jobState,
   progressPct = 0,
 }) => {
@@ -79,8 +81,8 @@ export const Header: React.FC<HeaderProps> = ({
           })}
         </nav>
 
-        {/* Zone 3: Contextual Actions (Job Pill, Install, Privacy) */}
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        {/* Zone 3: Contextual Actions (Job Pill, Install, Embed, Legal & Privacy) */}
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
           {jobState === 'running' ? (
             <button
               type="button"
@@ -115,9 +117,24 @@ export const Header: React.FC<HeaderProps> = ({
 
           <button
             type="button"
-            onClick={onOpenPrivacy}
-            aria-label="Privacy and Data Safety"
-            title="Privacy & Data Safety"
+            onClick={() => onSelectTab('embed')}
+            aria-label="Portfolio Embed Settings"
+            title="Portfolio Embed Settings"
+            aria-current={currentTab === 'embed' ? 'page' : undefined}
+            className={`hidden md:flex min-w-[38px] min-h-[38px] items-center justify-center rounded-lg border transition-colors cursor-pointer ${
+              currentTab === 'embed'
+                ? 'bg-[#58a6ff]/15 text-[#58a6ff] border-[#58a6ff]/40'
+                : 'text-[#8b949e] hover:text-[#e6edf3] hover:bg-[#30363d]/50 border-transparent'
+            }`}
+          >
+            <Code2 className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onOpenLegal('privacy')}
+            aria-label="Legal, Privacy and GDPR Center"
+            title="Legal, Privacy & GDPR"
             className="min-w-[44px] min-h-[44px] md:min-w-[38px] md:min-h-[38px] flex items-center justify-center rounded-lg text-[#8b949e] hover:text-[#e6edf3] hover:bg-[#30363d]/50 transition-colors cursor-pointer"
           >
             <ShieldCheck className="w-4 h-4 text-[#3fb950]" />

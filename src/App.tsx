@@ -1,8 +1,11 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { ExternalLink, ShieldCheck, X } from 'lucide-react';
 import { Header } from './components/Header';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PrivacyModal } from './components/PrivacyModal';
+import { ConsentBanner } from './components/ConsentBanner';
+import { EmbedSettingsScreen } from './components/EmbedSettingsScreen';
 import { WelcomeScreen } from './components/WelcomeScreen';
 import { ConfigureScreen } from './components/ConfigureScreen';
 import { ProcessingScreen } from './components/ProcessingScreen';
@@ -16,6 +19,9 @@ import {
   ExtractRequest,
   TimelinePayload,
   CachedRunRecord,
+  ConsentPreferences,
+  LegalTabId,
+  EmbedViewId,
 } from './types';
 import { INITIAL_SUMMARIES } from './data/mockData';
 import {
@@ -24,7 +30,11 @@ import {
   DEFAULT_EXTRACT_REQUEST,
   DynamicRunPlan,
 } from './utils/simulationEngine';
+import { parseEmbedRuntimeConfig } from './utils/embedConfig';
 import {
+  DEFAULT_CONSENT,
+  loadConsentPreferences,
+  saveConsentPreferences,
   loadCachedConfig,
   saveCachedConfig,
   resetCachedConfig,
@@ -58,9 +68,19 @@ function createIdleJob(config: ExtractRequest): JobState {
 }
 
 export function App() {
+  const embedRuntime = useMemo(() => parseEmbedRuntimeConfig(), []);
+
+  const [consent, setConsent] = useState<ConsentPreferences>(() => loadConsentPreferences());
   const [config, setConfig] = useState<ExtractRequest>(() => loadCachedConfig());
   const [runHistory, setRunHistory] = useState<CachedRunRecord[]>(() => loadRunHistory());
-  const [privacyOpen, setPrivacyOpen] = useState(false);
+  const [legalModal, setLegalModal] = useState<{ open: boolean; tab: LegalTabId }>({
+    open: false,
+    tab: 'privacy',
+  });
+  const [previewOverride, setPreviewOverride] = useState<{
+    chromeless: boolean;
+    showEmbedBar: boolean;
+  } | null>(null);
 
   const [job, setJob] = useState<JobState>(() => {
     const cached = loadCachedJobState();
@@ -76,6 +96,9 @@ export function App() {
   });
 
   const [activeTab, setActiveTab] = useState<string>(() => {
+    if (embedRuntime.initialView) {
+      return embedRuntime.initialView;
+    }
     const cached = loadCachedJobState();
     if (cached && (cached.state === 'running' || cached.state === 'paused')) {
       return 'processing';
@@ -88,10 +111,34 @@ export function App() {
     return initialPlan.timeline;
   });
 
-  // Hold current dynamic plan in a ref so ticks and single-steps always reference it
+  const isChromeless = Boolean(
+    previewOverride ? previewOverride.chromeless : embedRuntime.chromeless
+  );
+  const showEmbedBar = Boolean(
+    previewOverride ? previewOverride.showEmbedBar : embedRuntime.showEmbedBar
+  );
+
+  const fullAppHref = useMemo(() => {
+    if (typeof window === 'undefined') return '/';
+    try {
+      const url = new URL(window.location.href);
+      ['embed', 'chrome', 'embedBar', 'embedbar', 'autoRun', 'autorun'].forEach((k) =>
+        url.searchParams.delete(k)
+      );
+      return url.toString();
+    } catch {
+      return '/';
+    }
+  }, []);
+
+  // Hold current dynamic plan & runHistory in refs so effects stay lean and pure
   const planRef = useRef<DynamicRunPlan>(
     buildDynamicSimulationPlan(job.activeConfig || config)
   );
+  const runHistoryRef = useRef<CachedRunRecord[]>(runHistory);
+  runHistoryRef.current = runHistory;
+
+  const hasAutoRunRef = useRef(false);
 
   // Guard so StrictMode double-invocations or reloads never duplicate completion records
   const recordedRunIdsRef = useRef<Set<string>>(
@@ -107,6 +154,10 @@ export function App() {
   const handleSelectTab = useCallback((tab: string) => {
     setActiveTab(tab);
     window.scrollTo({ top: 0, behavior: 'auto' });
+  }, []);
+
+  const handleOpenLegal = useCallback((tab: LegalTabId = 'privacy') => {
+    setLegalModal({ open: true, tab });
   }, []);
 
   // Persist job state changes to localStorage
@@ -252,7 +303,7 @@ export function App() {
       timeline: plan.timeline,
     };
 
-    const updatedHistory = appendRunHistory(record);
+    const updatedHistory = appendRunHistory(record, runHistoryRef.current);
     setRunHistory(updatedHistory);
     setSelectedRunId(record.id);
     setTimeline(plan.timeline);
@@ -364,6 +415,46 @@ export function App() {
     },
     [job.speedMultiplier, handleSelectTab]
   );
+
+  // Auto-start demo simulation once when ?autoRun=1 is supplied in an embed URL
+  useEffect(() => {
+    if (!embedRuntime.autoRun || hasAutoRunRef.current) return;
+    hasAutoRunRef.current = true;
+    startExtraction(config);
+  }, [embedRuntime.autoRun, config, startExtraction]);
+
+  // Enforce GDPR consent preference changes in real time
+  const handleUpdateConsent = useCallback(
+    (decision: 'accepted' | 'essential') => {
+      const updated = saveConsentPreferences(decision);
+      setConsent(updated);
+      if (decision === 'accepted') {
+        saveCachedConfig(config);
+        if (job.state === 'running' || job.state === 'paused' || job.state === 'done') {
+          saveCachedJobState(job);
+        }
+      }
+    },
+    [config, job]
+  );
+
+  // Launch an interactive live preview of the chromeless GitHub Pages embed mode
+  const handleStartChromelessPreview = useCallback(
+    (view: EmbedViewId, autoRun: boolean, bar: boolean) => {
+      setPreviewOverride({ chromeless: true, showEmbedBar: bar });
+      if (autoRun) {
+        startExtraction(config);
+      } else {
+        handleSelectTab(view);
+      }
+    },
+    [config, startExtraction, handleSelectTab]
+  );
+
+  const handleExitChromelessPreview = useCallback(() => {
+    setPreviewOverride(null);
+    handleSelectTab('embed');
+  }, [handleSelectTab]);
 
   // Pause active extraction
   const handlePauseJob = () => {
@@ -480,10 +571,11 @@ export function App() {
     setSelectedRunId('');
   };
 
-  // Delete all local data (Privacy & Data Safety control)
+  // Delete all local data (GDPR Art. 17 erasure control)
   const handleDeleteAllLocalData = () => {
     clearAllCachedData();
     const defaults = { ...DEFAULT_EXTRACT_REQUEST };
+    setConsent({ ...DEFAULT_CONSENT });
     setConfig(defaults);
     setRunHistory([]);
     setSelectedRunId('');
@@ -497,15 +589,37 @@ export function App() {
 
   return (
     <div className="min-h-[100dvh] bg-[#0d1117] text-[#e6edf3] flex flex-col font-sans">
-      <Header
-        currentTab={activeTab}
-        onSelectTab={handleSelectTab}
-        onOpenPrivacy={() => setPrivacyOpen(true)}
-        jobState={job.state}
-        progressPct={Math.round(job.progress * 100)}
-      />
+      {!isChromeless && (
+        <Header
+          currentTab={activeTab}
+          onSelectTab={handleSelectTab}
+          onOpenLegal={handleOpenLegal}
+          jobState={job.state}
+          progressPct={Math.round(job.progress * 100)}
+        />
+      )}
 
-      <main className="flex-1 max-w-6xl w-full mx-auto px-3.5 sm:px-4 pt-4 sm:pt-8 pb-24 md:pb-8 px-safe">
+      {previewOverride && (
+        <div className="fixed top-3 right-3 z-50 flex items-center gap-2 rounded-xl bg-[#161b22]/95 border border-[#58a6ff]/50 shadow-xl backdrop-blur-md px-3 py-2 text-xs">
+          <span className="text-[#8b949e] hidden sm:inline">Chromeless Embed Preview</span>
+          <button
+            type="button"
+            onClick={handleExitChromelessPreview}
+            className="min-h-[34px] px-2.5 py-1 rounded-lg bg-[#58a6ff] text-[#04121f] font-semibold hover:bg-[#79b8ff] transition-colors flex items-center gap-1 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+            <span>Exit Preview</span>
+          </button>
+        </div>
+      )}
+
+      <main
+        className={
+          isChromeless
+            ? 'flex-1 max-w-6xl w-full mx-auto px-3 sm:px-4 py-3 sm:py-4 px-safe'
+            : 'flex-1 max-w-6xl w-full mx-auto px-3.5 sm:px-4 pt-4 sm:pt-8 pb-24 md:pb-8 px-safe'
+        }
+      >
         {activeTab === 'welcome' && (
           <WelcomeScreen
             onRunSimulation={handleRunSimulation}
@@ -581,37 +695,117 @@ export function App() {
         {activeTab === 'cloud' && (
           <CloudScreen onBack={() => handleSelectTab('welcome')} />
         )}
+
+        {activeTab === 'embed' && (
+          <EmbedSettingsScreen
+            onBack={() => handleSelectTab('welcome')}
+            consent={consent}
+            onOpenLegal={handleOpenLegal}
+            onStartChromelessPreview={handleStartChromelessPreview}
+          />
+        )}
       </main>
 
-      <footer className="hidden md:block border-t border-[#30363d]/80 py-4 px-4 text-center text-xs text-[#8b949e]">
-        <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-center gap-x-3 gap-y-1">
-          <span>
-            Cloud Optimised DashCam · v1.0.0 · Classical CV · NOAA Solar Geometry · Liang–Barsky Coverage Chunking
-          </span>
-          <span aria-hidden="true">·</span>
+      {isChromeless && showEmbedBar && !previewOverride && (
+        <div className="fixed bottom-3 right-3 z-40 flex items-center gap-2 rounded-xl bg-[#161b22]/90 border border-[#30363d] backdrop-blur-md px-2.5 py-1.5 text-[11px] text-[#8b949e] shadow-lg">
           <button
             type="button"
-            onClick={() => setPrivacyOpen(true)}
-            className="text-[#58a6ff] hover:underline cursor-pointer"
+            onClick={() => handleOpenLegal('privacy')}
+            className="inline-flex items-center gap-1 min-h-[32px] px-2 rounded-lg hover:text-[#e6edf3] hover:bg-[#30363d]/40 transition-colors cursor-pointer"
           >
-            Privacy &amp; Data Safety
+            <ShieldCheck className="w-3.5 h-3.5 text-[#3fb950]" />
+            <span>Legal &amp; Privacy</span>
           </button>
+          <span aria-hidden="true" className="text-[#30363d]">
+            |
+          </span>
+          <a
+            href={fullAppHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 min-h-[32px] px-2 rounded-lg text-[#58a6ff] hover:bg-[#58a6ff]/10 transition-colors"
+          >
+            <span>Open Full App</span>
+            <ExternalLink className="w-3 h-3" />
+          </a>
         </div>
-      </footer>
+      )}
 
-      <MobileBottomNav
-        currentTab={activeTab}
-        onSelectTab={handleSelectTab}
-        onOpenPrivacy={() => setPrivacyOpen(true)}
-        jobState={job.state}
-        progressPct={Math.round(job.progress * 100)}
-      />
+      {!isChromeless && (
+        <footer className="hidden md:block border-t border-[#30363d]/80 py-4 px-4 text-center text-xs text-[#8b949e]">
+          <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1.5">
+            <span>
+              Cloud Optimised DashCam · v1.0.0 · Published by Ikram Choudhury
+            </span>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={() => handleOpenLegal('privacy')}
+              className="text-[#58a6ff] hover:underline cursor-pointer"
+            >
+              Privacy Policy
+            </button>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={() => handleOpenLegal('terms')}
+              className="text-[#58a6ff] hover:underline cursor-pointer"
+            >
+              Terms &amp; Safety
+            </button>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={() => handleOpenLegal('consent')}
+              className="text-[#58a6ff] hover:underline cursor-pointer"
+            >
+              Storage &amp; Consent
+            </button>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={() => handleOpenLegal('licenses')}
+              className="text-[#58a6ff] hover:underline cursor-pointer"
+            >
+              Licenses
+            </button>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={() => handleSelectTab('embed')}
+              className="text-[#58a6ff] hover:underline cursor-pointer"
+            >
+              Portfolio Embed
+            </button>
+          </div>
+        </footer>
+      )}
+
+      {!isChromeless && (
+        <MobileBottomNav
+          currentTab={activeTab}
+          onSelectTab={handleSelectTab}
+          onOpenLegal={handleOpenLegal}
+          jobState={job.state}
+          progressPct={Math.round(job.progress * 100)}
+        />
+      )}
 
       <OfflineIndicator />
 
+      <ConsentBanner
+        visible={!embedRuntime.isEmbedded && !isChromeless && consent.decision === 'unset'}
+        onAcceptAll={() => handleUpdateConsent('accepted')}
+        onEssentialOnly={() => handleUpdateConsent('essential')}
+        onManagePreferences={() => handleOpenLegal('consent')}
+      />
+
       <PrivacyModal
-        isOpen={privacyOpen}
-        onClose={() => setPrivacyOpen(false)}
+        isOpen={legalModal.open}
+        initialTab={legalModal.tab}
+        consent={consent}
+        onUpdateConsent={handleUpdateConsent}
+        onClose={() => setLegalModal((prev) => ({ ...prev, open: false }))}
         onDeleteAllLocalData={handleDeleteAllLocalData}
       />
     </div>

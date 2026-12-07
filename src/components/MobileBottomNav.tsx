@@ -11,13 +11,15 @@ import {
   Activity,
   X,
   ChevronRight,
+  Code2,
 } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
+import { LegalTabId } from '../types';
 
 interface MobileBottomNavProps {
   currentTab: string;
   onSelectTab: (tab: string) => void;
-  onOpenPrivacy: () => void;
+  onOpenLegal: (tab?: LegalTabId) => void;
   jobState: 'idle' | 'running' | 'paused' | 'done' | 'failed';
   progressPct?: number;
 }
@@ -25,7 +27,7 @@ interface MobileBottomNavProps {
 export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   currentTab,
   onSelectTab,
-  onOpenPrivacy,
+  onOpenLegal,
   jobState,
   progressPct = 0,
 }) => {
@@ -46,7 +48,8 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   }, [moreOpen]);
 
   const hasActiveJob = jobState === 'running' || jobState === 'paused';
-  const isMoreActive = currentTab === 'route' || currentTab === 'cloud' || moreOpen;
+  const isMoreActive =
+    currentTab === 'route' || currentTab === 'cloud' || currentTab === 'embed' || moreOpen;
 
   const navigateAndClose = (tab: string) => {
     setMoreOpen(false);
@@ -203,15 +206,27 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
 
               <button
                 type="button"
+                onClick={() => navigateAndClose('embed')}
+                className="w-full flex items-center justify-between min-h-[52px] px-4 py-3 rounded-xl bg-[#0d1117] border border-[#30363d] text-left text-sm font-medium text-[#e6edf3] active:bg-[#21262d]"
+              >
+                <span className="flex items-center gap-3">
+                  <Code2 className="w-5 h-5 text-[#58a6ff]" />
+                  <span>Portfolio Embed Settings</span>
+                </span>
+                <ChevronRight className="w-4 h-4 text-[#8b949e]" />
+              </button>
+
+              <button
+                type="button"
                 onClick={() => {
                   setMoreOpen(false);
-                  onOpenPrivacy();
+                  onOpenLegal('privacy');
                 }}
                 className="w-full flex items-center justify-between min-h-[52px] px-4 py-3 rounded-xl bg-[#0d1117] border border-[#30363d] text-left text-sm font-medium text-[#e6edf3] active:bg-[#21262d]"
               >
                 <span className="flex items-center gap-3">
                   <ShieldCheck className="w-5 h-5 text-[#3fb950]" />
-                  <span>Privacy &amp; Data Safety</span>
+                  <span>Legal, Privacy &amp; GDPR</span>
                 </span>
                 <ChevronRight className="w-4 h-4 text-[#8b949e]" />
               </button>

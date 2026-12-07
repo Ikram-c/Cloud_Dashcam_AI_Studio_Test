@@ -167,3 +167,31 @@ export interface CloudJobStatus {
     outputs_uri: string;
   };
 }
+
+export type ConsentDecision = 'unset' | 'essential' | 'accepted';
+
+export interface ConsentPreferences {
+  decision: ConsentDecision;
+  localPersistence: boolean;
+  updatedAt: string | null;
+}
+
+export type LegalTabId = 'privacy' | 'terms' | 'consent' | 'licenses';
+
+export type EmbedViewId =
+  | 'welcome'
+  | 'configure'
+  | 'processing'
+  | 'review'
+  | 'gallery'
+  | 'route'
+  | 'cloud';
+
+export interface EmbedRuntimeConfig {
+  isEmbedded: boolean;
+  chromeless: boolean;
+  initialView: EmbedViewId | null;
+  autoRun: boolean;
+  showEmbedBar: boolean;
+}
+

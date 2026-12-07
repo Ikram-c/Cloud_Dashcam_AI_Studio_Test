@@ -1,7 +1,8 @@
-import { ExtractRequest, JobState, CachedRunRecord } from '../types';
+import { ExtractRequest, JobState, CachedRunRecord, ConsentPreferences } from '../types';
 import { DEFAULT_EXTRACT_REQUEST, createLogEntry } from './simulationEngine';
 
 const STORAGE_KEYS = {
+  CONSENT: 'dashcam_gdpr_consent_v1',
   CONFIG: 'dashcam_config_v1',
   JOB_STATE: 'dashcam_active_job_v1',
   RUN_HISTORY: 'dashcam_run_history_v1',
@@ -17,12 +18,88 @@ const VALID_JOB_STATES = new Set(['idle', 'running', 'paused', 'done', 'failed']
 const VALID_SPEEDS = new Set([0.5, 1, 2]);
 const VALID_GPX_SOURCES = new Set(['config', 'local', 'mock', 'none']);
 
-function readStorage(primaryKey: string, legacyKey: string): string | null {
+export const DEFAULT_CONSENT: ConsentPreferences = {
+  decision: 'unset',
+  localPersistence: false,
+  updatedAt: null,
+};
+
+function readStorage(primaryKey: string, legacyKey?: string): string | null {
   try {
-    return localStorage.getItem(primaryKey) ?? localStorage.getItem(legacyKey);
+    const primary = localStorage.getItem(primaryKey);
+    if (primary !== null) return primary;
+    return legacyKey ? localStorage.getItem(legacyKey) : null;
   } catch {
     return null;
   }
+}
+
+/**
+ * GDPR Storage Consent Store
+ * Essential compliance key remembers whether the user accepted or declined
+ * optional local persistence across sessions.
+ */
+export function loadConsentPreferences(): ConsentPreferences {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.CONSENT);
+    if (!raw) return { ...DEFAULT_CONSENT };
+    const parsed = JSON.parse(raw) as Partial<ConsentPreferences>;
+    if (
+      parsed.decision === 'accepted' ||
+      parsed.decision === 'essential' ||
+      parsed.decision === 'unset'
+    ) {
+      return {
+        decision: parsed.decision,
+        localPersistence: parsed.decision === 'accepted' && parsed.localPersistence === true,
+        updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
+      };
+    }
+    return { ...DEFAULT_CONSENT };
+  } catch {
+    return { ...DEFAULT_CONSENT };
+  }
+}
+
+export function isPersistenceAllowed(): boolean {
+  const consent = loadConsentPreferences();
+  return consent.decision === 'accepted' && consent.localPersistence;
+}
+
+export function clearNonEssentialData(): void {
+  try {
+    localStorage.removeItem(STORAGE_KEYS.CONFIG);
+    localStorage.removeItem(STORAGE_KEYS.LEGACY_CONFIG);
+    localStorage.removeItem(STORAGE_KEYS.JOB_STATE);
+    localStorage.removeItem(STORAGE_KEYS.LEGACY_JOB_STATE);
+    localStorage.removeItem(STORAGE_KEYS.RUN_HISTORY);
+    localStorage.removeItem(STORAGE_KEYS.LEGACY_RUN_HISTORY);
+  } catch {
+    // Ignore storage errors in restricted WebViews/iframes
+  }
+}
+
+export function saveConsentPreferences(
+  decision: 'accepted' | 'essential'
+): ConsentPreferences {
+  const next: ConsentPreferences = {
+    decision,
+    localPersistence: decision === 'accepted',
+    updatedAt: new Date().toISOString(),
+  };
+
+  if (decision === 'essential') {
+    // GDPR Art. 7(3): Withdrawing or declining persistence immediately removes non-essential storage
+    clearNonEssentialData();
+  }
+
+  try {
+    localStorage.setItem(STORAGE_KEYS.CONSENT, JSON.stringify(next));
+  } catch {
+    // Ignore restricted iframe storage errors
+  }
+
+  return next;
 }
 
 export function sanitizeConfig(raw: unknown): ExtractRequest {
@@ -80,6 +157,7 @@ export function sanitizeConfig(raw: unknown): ExtractRequest {
 }
 
 export function loadCachedConfig(): ExtractRequest {
+  if (!isPersistenceAllowed()) return { ...DEFAULT_EXTRACT_REQUEST };
   try {
     const raw = readStorage(STORAGE_KEYS.CONFIG, STORAGE_KEYS.LEGACY_CONFIG);
     if (!raw) return DEFAULT_EXTRACT_REQUEST;
@@ -90,6 +168,7 @@ export function loadCachedConfig(): ExtractRequest {
 }
 
 export function saveCachedConfig(config: ExtractRequest): void {
+  if (!isPersistenceAllowed()) return;
   try {
     localStorage.setItem(STORAGE_KEYS.CONFIG, JSON.stringify(sanitizeConfig(config)));
     localStorage.removeItem(STORAGE_KEYS.LEGACY_CONFIG);
@@ -109,11 +188,12 @@ export function resetCachedConfig(): ExtractRequest {
 }
 
 /**
- * Loads and sanitizes any persisted JobState.
+ * Loads and sanitizes any persisted JobState (only when GDPR persistence consent is active).
  * If a job was saved while 'running' before app reload/suspension, it is safely
  * restored as 'paused' so background loops never auto-fire unexpectedly on mobile.
  */
 export function loadCachedJobState(): JobState | null {
+  if (!isPersistenceAllowed()) return null;
   try {
     const raw = readStorage(STORAGE_KEYS.JOB_STATE, STORAGE_KEYS.LEGACY_JOB_STATE);
     if (!raw) return null;
@@ -123,7 +203,9 @@ export function loadCachedJobState(): JobState | null {
     }
 
     const totalSteps =
-      typeof parsed.totalSteps === 'number' && Number.isFinite(parsed.totalSteps) && parsed.totalSteps > 0
+      typeof parsed.totalSteps === 'number' &&
+      Number.isFinite(parsed.totalSteps) &&
+      parsed.totalSteps > 0
         ? Math.round(parsed.totalSteps)
         : 11;
     const stepIndex =
@@ -196,6 +278,7 @@ export function loadCachedJobState(): JobState | null {
 }
 
 export function saveCachedJobState(job: JobState): void {
+  if (!isPersistenceAllowed()) return;
   try {
     localStorage.setItem(STORAGE_KEYS.JOB_STATE, JSON.stringify(job));
     localStorage.removeItem(STORAGE_KEYS.LEGACY_JOB_STATE);
@@ -214,6 +297,7 @@ export function clearCachedJobState(): void {
 }
 
 export function loadRunHistory(): CachedRunRecord[] {
+  if (!isPersistenceAllowed()) return [];
   try {
     const raw = readStorage(STORAGE_KEYS.RUN_HISTORY, STORAGE_KEYS.LEGACY_RUN_HISTORY);
     if (!raw) return [];
@@ -239,19 +323,25 @@ export function loadRunHistory(): CachedRunRecord[] {
   }
 }
 
-export function appendRunHistory(record: CachedRunRecord): CachedRunRecord[] {
-  try {
-    const current = loadRunHistory();
-    const updated = [record, ...current.filter((r) => r.id !== record.id)].slice(
-      0,
-      MAX_HISTORY_ITEMS
-    );
-    localStorage.setItem(STORAGE_KEYS.RUN_HISTORY, JSON.stringify(updated));
-    localStorage.removeItem(STORAGE_KEYS.LEGACY_RUN_HISTORY);
-    return updated;
-  } catch {
-    return [record];
+export function appendRunHistory(
+  record: CachedRunRecord,
+  inMemoryHistory: CachedRunRecord[] = []
+): CachedRunRecord[] {
+  const base = isPersistenceAllowed() ? loadRunHistory() : inMemoryHistory;
+  const updated = [record, ...base.filter((r) => r.id !== record.id)].slice(
+    0,
+    MAX_HISTORY_ITEMS
+  );
+
+  if (isPersistenceAllowed()) {
+    try {
+      localStorage.setItem(STORAGE_KEYS.RUN_HISTORY, JSON.stringify(updated));
+      localStorage.removeItem(STORAGE_KEYS.LEGACY_RUN_HISTORY);
+    } catch {
+      // Ignore storage quota errors
+    }
   }
+  return updated;
 }
 
 export function clearRunHistory(): void {
@@ -264,16 +354,21 @@ export function clearRunHistory(): void {
 }
 
 export function clearAllCachedData(): void {
-  resetCachedConfig();
-  clearCachedJobState();
-  clearRunHistory();
+  clearNonEssentialData();
+  try {
+    localStorage.removeItem(STORAGE_KEYS.CONSENT);
+  } catch {
+    // Ignore
+  }
 }
 
 export function exportAllCachedData() {
   return {
     exportedAt: new Date().toISOString(),
     app: 'Cloud Optimised DashCam',
+    dataController: 'Ikram Choudhury (Individual Developer & Portfolio Publisher)',
     storageScope: 'on-device-local-storage',
+    gdprConsent: loadConsentPreferences(),
     config: loadCachedConfig(),
     activeSession: loadCachedJobState(),
     runHistory: loadRunHistory(),
@@ -285,8 +380,10 @@ export function getCacheSummary(): {
   hasActiveSession: boolean;
   runCount: number;
   approxBytes: number;
+  consent: ConsentPreferences;
 } {
   try {
+    const consentRaw = readStorage(STORAGE_KEYS.CONSENT) || '';
     const configRaw = readStorage(STORAGE_KEYS.CONFIG, STORAGE_KEYS.LEGACY_CONFIG) || '';
     const jobRaw = readStorage(STORAGE_KEYS.JOB_STATE, STORAGE_KEYS.LEGACY_JOB_STATE) || '';
     const historyRaw = readStorage(STORAGE_KEYS.RUN_HISTORY, STORAGE_KEYS.LEGACY_RUN_HISTORY) || '';
@@ -295,9 +392,16 @@ export function getCacheSummary(): {
       hasSavedConfig: Boolean(configRaw),
       hasActiveSession: Boolean(jobRaw),
       runCount: history.length,
-      approxBytes: configRaw.length + jobRaw.length + historyRaw.length,
+      approxBytes: consentRaw.length + configRaw.length + jobRaw.length + historyRaw.length,
+      consent: loadConsentPreferences(),
     };
   } catch {
-    return { hasSavedConfig: false, hasActiveSession: false, runCount: 0, approxBytes: 0 };
+    return {
+      hasSavedConfig: false,
+      hasActiveSession: false,
+      runCount: 0,
+      approxBytes: 0,
+      consent: { ...DEFAULT_CONSENT },
+    };
   }
 }
